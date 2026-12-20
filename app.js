@@ -145,9 +145,31 @@ async function loadNotifs() {
     if (fresh.length && S.profile && S.profile.role === 'client' && (S.tab === 'home' || S.tab === 'hist')) { S.data = {}; render(); }
   }
 }
-function startPolling() { if (pollTimer) return; loadNotifs(); pollTimer = setInterval(loadNotifs, 30000); }
+function startPolling() { if (pollTimer) return; loadNotifs(); pollTimer = setInterval(loadNotifs, 30000); syncPush(); }
+function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+function b64ToBytes(s) { var p = '='.repeat((4 - s.length % 4) % 4), b = (s + p).replace(/-/g, '+').replace(/_/g, '/'), r = atob(b), o = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) o[i] = r.charCodeAt(i); return o; }
+async function syncPush() {
+  if (!pushSupported() || Notification.permission !== 'granted' || !S.user) return;
+  try {
+    var reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+    if (!sub) { var k = await sb.rpc('vapid_public_key'); if (k.error || !k.data) return; sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(k.data) }); }
+    var j = sub.toJSON(); await sb.rpc('save_push_sub', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
+  } catch (e) {}
+}
+async function enablePush() {
+  if (!pushSupported()) return toast(t('push_unsupported'), true);
+  var perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast(t('push_denied'), true); return render(); }
+  await syncPush(); toast(t('push_enabled')); render();
+}
+function pushCard() {
+  if (!pushSupported()) return '<div class="card"><p class="mute">' + t('push_unsupported') + '</p></div>';
+  if (Notification.permission === 'granted') return '<div class="card"><p class="mute">🔊 ' + t('push_enabled') + '</p></div>';
+  if (Notification.permission === 'denied') return '<div class="card"><p class="mute">' + t('push_denied') + '</p></div>';
+  return '<div class="card"><b>🔊 ' + t('push_title') + '</b><p class="mute">' + t('push_hint') + '</p><button class="btn" onclick="enablePush()">' + t('push_on') + '</button></div>';
+}
 function notifScreen() {
-  var h = header() + '<h2>🔔 ' + t('notifications') + '</h2><div class="card">';
+  var h = header() + '<h2>🔔 ' + t('notifications') + '</h2>' + pushCard() + '<div class="card">';
   if (!notifList.length) h += '<p class="mute">' + t('no_notif') + '</p>';
   notifList.forEach(function (n) { h += '<div class="row"><div>' + (n.read ? '' : '<span class="pill ok">new</span> ') + esc(notifText(n)) + '<div class="mute">' + dt(n.created_at) + '</div></div></div>'; });
   h += '</div><button class="btn alt" onclick="go(\'' + homeTab() + '\')">' + t('close') + '</button>';
