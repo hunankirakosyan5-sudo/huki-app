@@ -43,6 +43,7 @@ function topbar() {
 // ---------- запуск и вход ----------
 async function init() {
   var r = await sb.auth.getSession(); S.user = r.data.session ? r.data.session.user : null;
+  if (!S.user) { try { var c = JSON.parse(localStorage.getItem('huki_cred') || 'null'); if (c) { var rr = await sb.auth.signInWithPassword({ email: c.e, password: c.p }); if (!rr.error) S.user = rr.data.user; } } catch (e) {} }
   if (S.user) await loadProfile();
   render();
   sb.auth.onAuthStateChange(function (ev, session) {
@@ -66,31 +67,37 @@ async function doLogin() {
   if (r.error) return toast(t('bad_login'), true);
   S.user = r.data.user; await loadProfile(); render();
 }
+function genSecret() { var a = new Uint8Array(18); crypto.getRandomValues(a); return Array.from(a).map(function (x) { return x.toString(16).padStart(2, '0'); }).join(''); }
 async function doRegister() {
-  var ph = val('f_phone'), pw = document.getElementById('f_pass').value, nm = val('f_name');
+  var ph = val('f_phone'), nm = val('f_name'), isOwner = S.regRole === 'owner';
+  var pw = isOwner ? document.getElementById('f_pass').value : genSecret();
+  if (!nm) return toast(t('name'), true);
   if (digits(ph).length < 8) return toast(t('bad_phone'), true);
   if (pw.length < 8) return toast(t('weak_password'), true);
   var res = await fetch(SB_URL + '/functions/v1/signup', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'apikey': SB_KEY },
-    body: JSON.stringify({ phone: '+' + digits(ph), password: pw, name: nm, role: S.regRole === 'owner' ? 'venue_staff' : 'client', language: S.lang }) });
+    body: JSON.stringify({ phone: '+' + digits(ph), password: pw, name: nm, role: isOwner ? 'venue_staff' : 'client', language: S.lang }) });
   var j = await res.json().catch(function () { return {}; });
   if (!res.ok) return toast(t(j.error || 'failed'), true);
   var r = await sb.auth.signInWithPassword({ email: loginEmail(ph), password: pw });
   if (r.error) return toast(t('failed'), true);
+  if (!isOwner) { try { localStorage.setItem('huki_cred', JSON.stringify({ e: loginEmail(ph), p: pw })); } catch (e) {} }
   S.user = r.data.user; await loadProfile(); render();
 }
 async function logout() { await sb.auth.signOut(); S.user = null; S.profile = null; S.myVenues = []; S.data = {}; stopScan(); render(); }
 
 function authScreen() {
-  var reg = S.authMode === 'register';
+  var reg = S.authMode === 'register', own = S.regRole === 'owner';
   var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1><p class="mute">' + t('tagline') + '</p></div><div class="card pop">';
-  if (reg) h += '<div class="seg"><button class="' + (S.regRole === 'client' ? 'on' : '') + '" onclick="S.regRole=\'client\';render()">' + t('iam_client') + '</button>' +
-    '<button class="' + (S.regRole === 'owner' ? 'on' : '') + '" onclick="S.regRole=\'owner\';render()">' + t('iam_owner') + '</button></div>' +
+  if (reg) h += '<div class="seg"><button class="' + (!own ? 'on' : '') + '" onclick="S.regRole=\'client\';render()">' + t('iam_client') + '</button>' +
+    '<button class="' + (own ? 'on' : '') + '" onclick="S.regRole=\'owner\';render()">' + t('iam_owner') + '</button></div>' +
     '<label>' + t('name') + '</label><input id="f_name" autocomplete="name">';
-  h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username">' +
-    '<label>' + t('password') + '</label><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '">' +
-    '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : t('login')) + '</button>' +
-    '<p class="center"><a href="#" onclick="S.authMode=\'' + (reg ? 'login' : 'register') + '\';render();return false" style="color:var(--violet);font-weight:800">' +
+  h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username">';
+  if (!reg || own) h += '<label>' + t('password') + '</label><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '">';
+  h += '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : t('login')) + '</button>';
+  if (reg && !own) h += '<p class="mute center">' + t('client_hint') + '</p>';
+  if (!reg) h += '<p class="mute center">' + t('login_hint') + '</p>';
+  h += '<p class="center"><a href="#" onclick="S.authMode=\'' + (reg ? 'login' : 'register') + '\';render();return false" style="color:var(--violet);font-weight:800">' +
     (reg ? t('have_acc') : t('no_acc')) + '</a></p></div>';
   return h;
 }
