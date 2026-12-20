@@ -417,7 +417,7 @@ var ownerTabs = [['o_venues', 'venues', '🏪'], ['o_check', 'check_tab', '⚖�
 async function loadOwner() {
   var d = S.data;
   await sb.rpc('process_refund_timeouts');
-  var ck = await sb.from('purchases').select('*, venues(name), profiles(display_name, phone)').in('status', ['disputed', 'refund_requested']).order('created_at', { ascending: false }); d.check = ck.data || [];
+  var ck = await sb.from('purchases').select('*, venues(name), profiles!purchases_client_id_fkey(display_name, phone)').in('status', ['disputed', 'refund_requested']).order('created_at', { ascending: false }); d.check = ck.data || [];
   var rf = await sb.from('refunds').select('purchase_id, status'); d.refStat = {}; (rf.data || []).forEach(function (x) { d.refStat[x.purchase_id] = x.status; });
   var iv = await sb.from('invoices').select('*').eq('paid', false).order('created_at', { ascending: false }); d.invoices = iv.data || [];
   var v = await sb.from('venues').select('*').order('created_at', { ascending: false }); d.venues = v.data || [];
