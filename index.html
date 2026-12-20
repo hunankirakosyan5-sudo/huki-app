@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HuKi Club: демо</title>
+<meta name="claude:search" content="Демо мобильного приложения сети скидок и баллов для заведений. Клиент копит баллы и меняет их на подарки, кассир вводит чек, владелец настраивает проценты и подарки. Выглядит как банковское или бонусное приложение, на русском языке.">
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--ink:#1d2a2a;--mute:#6b7a7a;--brand:#0f766e;--brand2:#134e4a;--gold:#d97706;--line:#e4e0d6;--bad:#b91c1c;--ok:#15803d}
+@media (prefers-color-scheme:dark){:root{--bg:#121a1a;--card:#1b2626;--ink:#eef3f1;--mute:#93a5a3;--brand:#2dd4bf;--brand2:#99f6e4;--gold:#fbbf24;--line:#2c3b3b;--bad:#f87171;--ok:#4ade80}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#app{max-width:440px;margin:0 auto;min-height:100vh;padding:16px 16px 90px}
+h1{font-size:22px;margin:8px 0 4px}h2{font-size:18px;margin:18px 0 8px}
+.mute{color:var(--mute);font-size:14px}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0}
+.btn{display:block;width:100%;border:0;border-radius:14px;padding:14px;font-size:16px;font-weight:600;background:var(--brand);color:#fff;cursor:pointer;margin:8px 0}
+.btn.alt{background:transparent;color:var(--brand);border:1.5px solid var(--brand)}.btn.sm{display:inline-block;width:auto;padding:8px 12px;font-size:14px;margin:4px 4px 4px 0}
+.btn:disabled{opacity:.45}
+input,select{width:100%;padding:12px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);font-size:16px;margin:6px 0}
+.big{font-size:40px;font-weight:700;color:var(--brand)}.row{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border:0}.seg{display:flex;background:var(--card);border:1.5px solid var(--line);border-radius:14px;padding:4px;margin:8px 0}
+.seg button{flex:1;border:0;background:transparent;color:var(--ink);padding:10px;border-radius:10px;font-size:15px;font-weight:600;cursor:pointer}
+.seg button.on{background:var(--brand);color:#fff}
+.tabs{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;max-width:440px;margin:0 auto}
+.tabs button{flex:1;border:0;background:transparent;color:var(--mute);padding:12px 4px;font-size:13px;cursor:pointer}.tabs button.on{color:var(--brand);font-weight:700}
+.pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;background:var(--line);color:var(--ink)}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.gold{color:var(--gold)}
+#qr{display:flex;justify-content:center;background:#fff;border-radius:16px;padding:16px}
+.note{font-size:12px;color:var(--mute);margin-top:12px;text-align:center}
+</style>
+<div id="app"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+// ---------- расчёт (те же формулы, что в базе) ----------
+function calc(amount, pct, mode, discShare, ptsShare, rate){
+  var pool=Math.floor(amount*pct/100), net, disc=0, fee, pts=0;
+  if(mode==='discount'){net=Math.floor(pool*discShare/100);disc=pool-net;fee=net;}
+  else{net=Math.floor(pool*ptsShare/100);pts=Math.floor((pool-net)*rate);fee=pool;}
+  return {pool:pool,disc:disc,toPay:amount-disc,fee:fee,pts:pts};
+}
+var fmt=function(n){return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g,'\u00a0');};
+// ---------- тестовые данные (демо) ----------
+var S={
+  role:null, tab:'bal', mode:'points', day:0, msg:'',
+  client:{id:'HK-7K2M9Q'},
+  settings:{discShare:30,ptsShare:50,rate:2,returnDays:14},
+  venues:[
+    {id:1,name:'Клиника ImplantTrip',cat:'Клиники',ret:14},
+    {id:2,name:'Кофейня Арарат',cat:'Кафе',ret:3},
+    {id:3,name:'Салон «Лилит»',cat:'Красота',ret:7}],
+  rules:[{lvl:'all',key:'',pct:10},{lvl:'category',key:'Кафе',pct:4},{lvl:'venue',key:'3',pct:6}],
+  gifts:[{id:1,title:'Термокружка',price:3000,stock:5},{id:2,title:'Набор для ухода',price:8000,stock:3},{id:3,title:'Беспроводные наушники',price:20000,stock:2}],
+  purchases:[], orders:[], cashierVenue:1
+};
+function ruleFor(v){var r=S.rules.filter(function(x){return x.lvl==='venue'&&x.key==String(v.id);})[0]
+  ||S.rules.filter(function(x){return x.lvl==='category'&&x.key===v.cat;})[0]
+  ||S.rules.filter(function(x){return x.lvl==='all';})[0];return r?r.pct:0;}
+function venue(id){return S.venues.filter(function(v){return v.id==id;})[0];}
+function addPurchase(venueId,amount){
+  var v=venue(venueId),pct=ruleFor(v),s=S.settings,c=calc(amount,pct,S.mode,s.discShare,s.ptsShare,s.rate);
+  var p={id:S.purchases.length+1,venueId:venueId,amount:amount,mode:S.mode,pct:pct,disc:c.disc,toPay:c.toPay,fee:c.fee,pts:c.pts,
+    day:S.day,availDay:S.day+v.ret,paid:false,mark:'green',status:'ok'};
+  S.purchases.push(p);return p;}
+function points(){var avail=0,wait=0,spent=0;
+  S.purchases.forEach(function(p){if(p.status!=='ok'||p.pts<=0)return;
+    if(p.paid&&S.day>=p.availDay)avail+=p.pts;else wait+=p.pts;});
+  S.orders.forEach(function(o){spent+=o.price;});
+  return {avail:avail-spent,wait:wait,total:avail-spent+wait};}
+// ---------- экран ----------
+var $app=document.getElementById('app');
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function render(){
+  if(!S.role)return $app.innerHTML=roleScreen();
+  if(S.role==='client')$app.innerHTML=clientScreen();
+  else if(S.role==='cashier')$app.innerHTML=cashierScreen();
+  else $app.innerHTML=ownerScreen();
+  if(S.role==='client'&&S.tab==='qr')drawQR();
+}
+function setRole(r){S.role=r;S.tab=r==='client'?'bal':'x';S.msg='';render();}
+function roleScreen(){return '<h1>HuKi Club</h1><p class="mute">Подарки за покупки в заведениях вашего города</p>'+
+ '<div class="card"><button class="btn" onclick="setRole(\'client\')">Я клиент</button>'+
+ '<button class="btn alt" onclick="setRole(\'cashier\')">Я заведение (касса)</button>'+
+ '<button class="btn alt" onclick="setRole(\'owner\')">Я владелец сети</button></div>'+
+ '<p class="note">Демо на тестовых данных. Телефон и код подтверждения подключим на следующем этапе.</p>';}
+function topbar(t){return '<div class="row" style="border:0"><b>'+t+'</b><button class="btn sm alt" onclick="S.role=null;render()">Сменить роль</button></div>';}
+// ----- клиент -----
+function clientScreen(){var b=points(),h='';
+  h+=topbar('Клиент');
+  if(S.tab==='bal'){
+    h+='<div class="card"><div class="mute">Ваши баллы</div><div class="big">'+fmt(b.total)+'</div>'+
+      '<div class="row"><span>Доступно для подарка</span><b class="ok">'+fmt(b.avail)+'</b></div>'+
+      '<div class="row"><span>Скоро станут доступны</span><b class="gold">'+fmt(b.wait)+'</b></div></div>'+
+      '<h2>Что вы выбираете при покупке</h2><div class="seg"><button class="'+(S.mode==='discount'?'on':'')+'" onclick="S.mode=\'discount\';render()">Скидка сразу</button>'+
+      '<button class="'+(S.mode==='points'?'on':'')+'" onclick="S.mode=\'points\';render()">Копить на подарок</button></div>'+
+      '<p class="mute">Выбор запоминается и действует на следующие покупки. Меняйте, когда хотите.</p>';
+  }else if(S.tab==='qr'){
+    h+='<h2>Ваш QR-код</h2><div class="card"><div id="qr"></div><p class="mute" style="text-align:center">Покажите кассиру перед оплатой. Код постоянный.</p>'+
+      '<p style="text-align:center"><b>'+S.client.id+'</b></p>'+
+      '<button class="btn alt" onclick="refreshQR()">Обновить мой QR</button></div>';
+  }else if(S.tab==='gifts'){
+    h+='<h2>Подарки</h2><p class="mute">Доступно для обмена: <b>'+fmt(b.avail)+'</b> баллов</p>';
+    S.gifts.forEach(function(g){var can=b.avail>=g.price&&g.stock>0;
+      h+='<div class="card"><b>'+esc(g.title)+'</b><div class="mute">'+fmt(g.price)+' баллов · осталось '+g.stock+'</div>'+
+       '<button class="btn" '+(can?'':'disabled')+' onclick="orderGift('+g.id+')">'+(can?'Получить подарок':(g.stock<=0?'Нет в наличии':'Не хватает баллов'))+'</button></div>';});
+    if(S.msg)h+='<p class="ok">'+S.msg+'</p>';
+    if(S.orders.length){h+='<h2>Мои заказы</h2><div class="card">';S.orders.forEach(function(o){h+='<div class="row"><span>'+esc(o.title)+'</span><span class="pill">'+o.status+'</span></div>';});h+='</div>';}
+  }else{
+    h+='<h2>История</h2><div class="card">';
+    var any=false;S.purchases.slice().reverse().forEach(function(p){any=true;var v=venue(p.venueId);
+      h+='<div class="row"><span>'+esc(v.name)+'<div class="mute">'+(p.mode==='discount'?'Скидка '+fmt(p.disc)+' драм':'')+'</div></span>'+
+        '<b class="'+(p.pts?'ok':'')+'">'+(p.pts?'+'+fmt(p.pts)+' баллов':'')+'</b></div>';});
+    if(!any)h+='<p class="mute">Пока нет покупок.</p>';h+='</div>';
+    h+='<p class="note">Спорная покупка? Нажмите «Оспорить» (в рабочей версии).</p>';
+  }
+  h+='<div class="card"><b>Время в демо</b><div class="mute">День '+S.day+'. Чтобы увидеть, как баллы становятся доступными:</div>'+
+    '<button class="btn sm alt" onclick="advance()">Прошло 15 дней, заведения оплатили</button></div>';
+  return h+tabs();}
+function tabs(){var t=[['bal','Баланс'],['qr','QR'],['gifts','Подарки'],['hist','История']];
+  return '<div class="tabs">'+t.map(function(x){return '<button class="'+(S.tab===x[0]?'on':'')+'" onclick="S.tab=\''+x[0]+'\';S.msg=\'\';render()">'+x[1]+'</button>';}).join('')+'</div>';}
+function drawQR(){var el=document.getElementById('qr');if(!el||!window.qrcode)return;
+  var q=qrcode(0,'M');q.addData('HUKI:'+S.client.id);q.make();el.innerHTML=q.createSvgTag(6,0);}
+function refreshQR(){if(confirm2('Старый QR перестанет работать. Обновить?')){S.client.id='HK-'+Math.random().toString(36).slice(2,8).toUpperCase();render();}}
+function confirm2(t){return true;}
+function advance(){S.day+=15;S.purchases.forEach(function(p){p.paid=true;});render();}
+function orderGift(id){var g=S.gifts.filter(function(x){return x.id===id;})[0],b=points();
+  if(!g||g.stock<=0||b.avail<g.price)return;g.stock--;S.orders.push({title:g.title,price:g.price,status:'новый'});S.msg='Заказ принят. Мы свяжемся для доставки.';render();}
+// ----- касса -----
+function cashierScreen(){var h=topbar('Касса');
+  h+='<div class="card"><label class="mute">Заведение</label><select onchange="S.cashierVenue=+this.value;render()">'+
+    S.venues.map(function(v){return '<option value="'+v.id+'"'+(v.id==S.cashierVenue?' selected':'')+'>'+esc(v.name)+'</option>';}).join('')+'</select>'+
+    '<label class="mute">Код клиента (с QR)</label><input id="cc" value="'+S.client.id+'">'+
+    '<label class="mute">Сумма чека, драм</label><input id="ca" type="number" inputmode="numeric" placeholder="например 20000">'+
+    '<button class="btn" onclick="cashierGo()">Провести покупку</button></div>';
+  if(S.msg)h+='<div class="card">'+S.msg+'</div>';
+  h+='<p class="note">Клиент выбрал: '+(S.mode==='discount'?'скидку':'накопить на подарок')+'. Кассир видит только сумму к оплате.</p>';return h;}
+function cashierGo(){var code=document.getElementById('cc').value.trim(),a=parseInt(document.getElementById('ca').value,10);
+  if(code!==S.client.id){S.msg='<b class="bad">Код клиента не найден. Просите клиента обновить QR.</b>';return render();}
+  if(!(a>0)){S.msg='<b class="bad">Введите сумму чека.</b>';return render();}
+  var p=addPurchase(S.cashierVenue,a);
+  S.msg='<b class="ok">Готово.</b><div class="big" style="font-size:30px">К оплате: '+fmt(p.toPay)+' драм</div><div class="mute">Клиент получил уведомление о покупке.</div>';render();}
+// ----- владелец -----
+function ownerScreen(){var h=topbar('Владелец сети'),s=S.settings;
+  h+='<h2>Проценты</h2><div class="card"><div class="mute">Самое точное правило побеждает: заведение, потом категория, потом все. Меняется только для новых покупок.</div>';
+  S.rules.forEach(function(r,i){var nm=r.lvl==='all'?'Все заведения':r.lvl==='category'?'Категория: '+esc(r.key):'Заведение: '+esc((venue(r.key)||{}).name||r.key);
+    h+='<div class="row"><span>'+nm+'</span><span><input style="width:84px;margin:0" type="number" value="'+r.pct+'" onchange="S.rules['+i+'].pct=+this.value;render()"> %</span></div>';});
+  h+='</div><h2>Доли сети</h2><div class="card">'+
+    '<div class="row"><span>Скидка: сеть берёт из процента</span><span><input style="width:84px;margin:0" type="number" value="'+s.discShare+'" onchange="S.settings.discShare=+this.value;render()"> %</span></div>'+
+    '<div class="row"><span>Баллы: сеть оставляет из процента</span><span><input style="width:84px;margin:0" type="number" value="'+s.ptsShare+'" onchange="S.settings.ptsShare=+this.value;render()"> %</span></div></div>';
+  h+='<h2>Расчёт с заведениями</h2><div class="card">';
+  S.venues.forEach(function(v){var all=0,gr=0,n=0;S.purchases.forEach(function(p){if(p.venueId===v.id&&p.status==='ok'){all+=p.fee;n++;if(p.mark==='green')gr+=p.fee;}});
+    h+='<div class="row"><span>'+esc(v.name)+'<div class="mute">покупок: '+n+'</div></span><b>'+fmt(all)+' драм</b></div>';});
+  h+='<div class="mute">Счёт заведению строится по всем покупкам (красный акт).</div></div>';
+  h+='<h2>Подарки</h2><div class="card">';S.gifts.forEach(function(g,i){
+    h+='<div class="row"><span>'+esc(g.title)+'</span><span><input style="width:90px;margin:0" type="number" value="'+g.price+'" onchange="S.gifts['+i+'].price=+this.value"> баллов</span></div>';});
+  h+='</div><h2>Заказы подарков</h2><div class="card">';
+  if(!S.orders.length)h+='<p class="mute">Пока нет.</p>';
+  S.orders.forEach(function(o,i){h+='<div class="row"><span>'+esc(o.title)+'</span><span><span class="pill">'+o.status+'</span> <button class="btn sm alt" onclick="S.orders['+i+'].status=\'отправлен\';render()">Отправлен</button></span></div>';});
+  h+='</div>';return h;}
+render();
+</script>
+</body>
+</html>
