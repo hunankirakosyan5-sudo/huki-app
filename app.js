@@ -159,7 +159,7 @@ async function loadClient() {
   var b = await sb.rpc('my_balance'); d.bal = (b.data && b.data[0]) || { total: 0, available: 0, pending: 0 };
   var g = await sb.from('gifts').select('*').eq('active', true).order('price_points'); d.gifts = g.data || [];
   var p = await sb.from('purchases').select('*, venues(name)').eq('client_id', S.user.id).order('created_at', { ascending: false }).limit(60); d.purchases = p.data || [];
-  var r = await sb.from('refunds').select('id, status, purchases(amount, points, venues(name))').eq('status', 'waiting_client'); d.refunds = r.data || [];
+  var r = await sb.from('refunds').select('id, status, purchases(amount, points, venues(name))').in('status', ['waiting_client', 'under_review']); d.refunds = r.data || [];
   var o = await sb.from('gift_orders').select('*, gifts(title)').eq('client_id', S.user.id).order('created_at', { ascending: false }).limit(20); d.orders = o.data || [];
   var rv = await sb.rpc('my_reviews'); d.reviewed = {}; (rv.data || []).forEach(function (x) { d.reviewed[x.purchase_id] = 1; });
   var pr = await sb.from('profiles').select('last_choice, qr_code').eq('id', S.user.id).single(); if (pr.data) { S.profile.last_choice = pr.data.last_choice; S.profile.qr_code = pr.data.qr_code; }
@@ -418,6 +418,7 @@ async function loadOwner() {
   var d = S.data;
   await sb.rpc('process_refund_timeouts');
   var ck = await sb.from('purchases').select('*, venues(name), profiles!purchases_client_id_fkey(display_name, phone)').in('status', ['disputed', 'refund_requested']).order('created_at', { ascending: false }); d.check = ck.data || [];
+  var dq = await sb.from('disputes').select('purchase_id, client_id').eq('status', 'open'); d.dispBy = {}; (dq.data || []).forEach(function (x) { d.dispBy[x.purchase_id] = x.client_id; });
   var rf = await sb.from('refunds').select('purchase_id, status'); d.refStat = {}; (rf.data || []).forEach(function (x) { d.refStat[x.purchase_id] = x.status; });
   var iv = await sb.from('invoices').select('*').eq('paid', false).order('created_at', { ascending: false }); d.invoices = iv.data || [];
   var v = await sb.from('venues').select('*').order('created_at', { ascending: false }); d.venues = v.data || [];
@@ -449,7 +450,8 @@ function ownerCheck() {
     var st = (S.data.refStat || {})[p.id];
     h += '<div class="card"><b>' + esc(p.venues ? p.venues.name : '') + '</b> · ' + fmt(p.amount) + ' ֏ <span class="pill warn">' + t('ps_' + p.status) + (st === 'under_review' ? ' · 48h' : '') + '</span>' +
       '<div class="mute">' + esc(p.profiles ? (p.profiles.display_name || '') + ' ' + (p.profiles.phone || '') : '') + ' · ' + dt(p.created_at) + '</div>' +
-      '<button class="btn sm" onclick="resolveP(\'' + p.id + '\',true)">' + t('cancel_purchase') + '</button><button class="btn sm alt" onclick="resolveP(\'' + p.id + '\',false)">' + t('keep_purchase') + '</button></div>';
+      ((S.data.dispBy || {})[p.id] === p.client_id ? '<button class="btn sm" onclick="resolveP(\'' + p.id + '\',true)">' + t('cancel_purchase') + '</button>' : '<p class="mute">' + t('only_buyer') + '</p>') +
+      '<button class="btn sm alt" onclick="resolveP(\'' + p.id + '\',false)">' + t('keep_purchase') + '</button></div>';
   });
   if (!(S.data.check || []).length) h += '<div class="card"><p class="mute">' + t('no_data') + '</p></div>';
   return h + tabsBar(ownerTabs);
