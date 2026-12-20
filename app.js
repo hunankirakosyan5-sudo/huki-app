@@ -132,7 +132,7 @@ function ringSvg(frac) {
     '<text x="65" y="72" text-anchor="middle" font-size="28" fill="#fff">🎁</text></svg>';
 }
 function clientHome() {
-  var d = S.data, b = d.bal || { total: 0, available: 0, pending: 0 }, gifts = d.gifts || [];
+  var d = S.data, b = d.bal || { total: 0, available: 0, pending: 0 }, gifts = d.gifts || []; b = { total: b.total, available: Math.max(0, b.available), pending: b.pending };
   var next = gifts.filter(function (g) { return g.price_points > b.available; })[0], frac = 1, msg = gifts.length ? t('all_gifts') : t('no_gifts');
   if (next) { frac = b.available / next.price_points; msg = t('next_gift', { g: next.title, n: fmt(next.price_points - b.available) }); }
   var h = header() + '<div class="card hero pop"><div class="ring">' + ringSvg(frac) + '<div><div class="mute">' + t('your_points') + '</div><div class="big">' + fmt(b.total) + '</div></div></div>' +
@@ -156,7 +156,7 @@ async function answerRefund(id, yes) {
   await loadClient(); render(); toast(t('saved'));
 }
 function clientGifts() {
-  var d = S.data, b = d.bal || { available: 0 }, h = header() + '<h2>' + t('gifts') + '</h2><p class="mute">' + t('available') + ': <b>' + fmt(b.available) + '</b></p>';
+  var d = S.data, b = { available: Math.max(0, (d.bal || { available: 0 }).available) }, h = header() + '<h2>' + t('gifts') + '</h2><p class="mute">' + t('available') + ': <b>' + fmt(b.available) + '</b></p>';
   (d.gifts || []).forEach(function (g) {
     var can = b.available >= g.price_points && g.stock > 0, pct = Math.min(100, Math.round(100 * b.available / g.price_points));
     h += '<div class="card"><div class="gift"><div class="ic">🎁</div><div style="flex:1"><h3>' + esc(g.title) + '</h3><div class="mute">' + fmt(g.price_points) + ' ' + t('pts') + ' · ' + t('left') + ' ' + g.stock + '</div>' +
@@ -186,7 +186,7 @@ function clientHist() {
       p.status === 'refund_requested' ? '<span class="pill warn">' + t('refund_wait') + '</span>' : '';
     h += '<div class="row"><div><b>' + esc(p.venues ? p.venues.name : '') + '</b><div class="mute">' + dt(p.created_at) + ' ' + st + '</div>' +
       (p.discount_amount > 0 ? '<div class="mute">' + t('disc_got', { n: fmt(p.discount_amount) }) + '</div>' : '') + '</div>' +
-      '<div style="text-align:right">' + (p.points > 0 ? '<b style="color:var(--ok)">' + t('pts_earned', { n: fmt(p.points) }) + '</b>' : '') +
+      '<div style="text-align:right">' + (p.points > 0 && p.status !== 'refunded' ? '<b style="color:var(--ok)">' + t('pts_earned', { n: fmt(p.points) }) + '</b>' : '') +
       (p.status === 'confirmed' ? '<div><button class="btn sm alt" onclick="disputeP(\'' + p.id + '\')">' + t('dispute') + '</button></div>' : '') + '</div></div>';
   });
   return h + '</div>' + tabsBar(clientTabs);
@@ -209,7 +209,8 @@ async function refreshQR() {
 
 // ---------- заведение ----------
 function curVenue() { return S.myVenues.filter(function (v) { return v.id === S.venueId; })[0] || S.myVenues[0]; }
-var venueTabs = [['cash', 'cashier', '💳'], ['vp', 'purchases', '🧾'], ['rep', 'report', '📊'], ['team', 'team', '👥']];
+var venueTabsAll = [['cash', 'cashier', '💳'], ['vp', 'purchases', '🧾'], ['rep', 'report', '📊'], ['team', 'team', '👥']];
+function vTabs() { var v = curVenue(); return v && v.myRole === 'manager' ? venueTabsAll : venueTabsAll.slice(0, 2); }
 function regForm() {
   var h = header() + '<h2>' + t('reg_venue') + '</h2><div class="card"><label>' + t('v_name') + '</label><input id="v_name"><label>' + t('v_cat') + '</label><select id="v_cat">' +
     t('cats').map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select><label>' + t('v_addr') + '</label><input id="v_addr">' +
@@ -226,11 +227,11 @@ async function registerVenue() {
 function venueHeader() {
   var v = curVenue(), sel = '';
   if (S.myVenues.length > 1) sel = '<select onchange="S.venueId=this.value;S.data={};render()">' + S.myVenues.map(function (x) { return '<option value="' + x.id + '"' + (x.id === v.id ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') + '</select>';
-  return header('<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + esc(v.status) + '</span>' + sel + '</div>');
+  return header('<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + t('st_' + v.status) + '</span>' + sel + '</div>');
 }
 function cashScreen() {
   var v = curVenue(); var h = venueHeader();
-  if (v.status !== 'active') return h + '<div class="card"><p>' + t('pending_venue') + '</p></div>' + tabsBar(venueTabs);
+  if (v.status !== 'active') return h + '<div class="card"><p>' + t('pending_venue') + '</p></div>' + tabsBar(vTabs());
   var c = S.data.client, lp = S.lastPurchase;
   h += '<div class="card"><label>' + t('client_code') + '</label><input id="c_code" placeholder="HK-XXXXXXXX" autocapitalize="characters" value="' + esc(c ? c.code : '') + '">' +
     '<div class="two"><button class="btn sm alt" style="width:100%" onclick="findClient()">' + t('find') + '</button>' +
@@ -239,7 +240,7 @@ function cashScreen() {
   if (c && c.id) h += '<div class="card pop"><b>' + esc(c.name || '') + '</b><div class="mute">' + t('client_chose') + ': ' + (c.choice === 'discount' ? t('opt_discount') : t('opt_points')) + '</div>' +
     '<label>' + t('amount') + '</label><input id="c_amt" type="number" inputmode="numeric" placeholder="20000"><button class="btn" onclick="doPurchase()">' + t('process') + '</button></div>';
   if (lp) h += '<div class="card pop" style="border:2px solid var(--mint)"><b style="color:var(--ok)">' + t('done') + '</b><div class="mute">' + t('to_pay') + '</div><div class="big">' + fmt(lp.to_pay) + ' ֏</div><p class="mute">' + t('notified') + '</p></div>';
-  return h + tabsBar(venueTabs);
+  return h + tabsBar(vTabs());
 }
 async function findClient(codeIn) {
   var code = (codeIn || val('c_code')).replace(/^HUKI:/i, '').toUpperCase();
@@ -283,12 +284,12 @@ function venuePurchases() {
   var v = curVenue(), h = venueHeader() + '<h2>' + t('purchases') + '</h2><div class="card scroll">';
   if (!(S.data.vp || []).length) h += '<p class="mute">' + t('no_purchases') + '</p>';
   (S.data.vp || []).forEach(function (p) {
-    h += '<div class="row"><div><b>' + fmt(p.amount) + ' ֏</b> ' + (p.status !== 'confirmed' ? '<span class="pill warn">' + esc(p.status) + '</span>' : '') +
+    h += '<div class="row"><div><b>' + fmt(p.amount) + ' ֏</b> ' + (p.status !== 'confirmed' ? '<span class="pill warn">' + t('ps_' + p.status) + '</span>' : '') +
       '<div class="mute">' + dt(p.created_at) + (p.paid_at ? ' · ' + t('paid') : '') + '</div></div><div style="text-align:right">' +
       (canRefund(p) ? '<button class="btn sm alt" onclick="reqRefund(\'' + p.id + '\')">' + t('refund') + '</button>' : '') +
       (v.myRole === 'manager' ? '<button class="btn sm alt" onclick="toggleMark(\'' + p.id + '\',\'' + (p.mark === 'green' ? 'red' : 'green') + '\')">' + (p.mark === 'green' ? '🟢' : '🔴') + '</button>' : '') + '</div></div>';
   });
-  return h + '</div>' + tabsBar(venueTabs);
+  return h + '</div>' + tabsBar(vTabs());
 }
 async function reqRefund(id) { var r = await sb.rpc('request_refund', { p_purchase: id }); if (r.error) return toast(errText(r.error), true); toast(t('refund_sent')); await loadVenue(); render(); }
 async function toggleMark(id, m) { var r = await sb.rpc('set_mark', { p_purchase: id, p_mark: m }); if (r.error) return toast(errText(r.error), true); await loadVenue(); render(); }
@@ -299,7 +300,7 @@ function venueReport() {
     '<div class="row"><span>' + t('total_fee') + '</span><b>' + fmt(a.fee) + ' ֏</b></div><div class="row"><span>' + t('unpaid') + '</span><b>' + fmt(a.unpaid) + ' ֏</b></div></div>' +
     '<button class="btn" style="background:linear-gradient(135deg,#e5484d,#ff6fa5)" onclick="csv(\'all\')">⬇ ' + t('red_act') + '</button>' +
     '<button class="btn mint" onclick="csv(\'green\')">⬇ ' + t('green_act') + ' (' + g.n + ')</button><p class="mute">' + t('report_hint') + '</p>';
-  return h + tabsBar(venueTabs);
+  return h + tabsBar(vTabs());
 }
 function csv(kind) {
   var all = S.data.vp || [], list = kind === 'green' ? all.filter(function (p) { return p.mark === 'green'; }) : all;
@@ -315,7 +316,7 @@ function venueTeam() {
   h += '</div>';
   if (v.myRole === 'manager') h += '<div class="card"><label>' + t('staff_phone') + '</label><input id="s_phone" type="tel"><select id="s_role"><option value="cashier">' + t('role_cashier') + '</option><option value="manager">' + t('role_manager') + '</option></select>' +
     '<button class="btn" onclick="addStaff()">' + t('add_staff') + '</button><p class="mute">' + t('staff_hint') + '</p></div>';
-  return h + tabsBar(venueTabs);
+  return h + tabsBar(vTabs());
 }
 async function addStaff() {
   var r = await sb.rpc('add_staff', { p_venue: curVenue().id, p_phone: '+' + digits(val('s_phone')), p_role: val('s_role') });
@@ -336,7 +337,7 @@ function ownerVenues() {
   var d = S.data, h = header() + '<h2>' + t('venues') + '</h2>';
   (d.venues || []).forEach(function (v) {
     var un = 0; (d.pur || []).forEach(function (p) { if (p.venue_id === v.id && !p.paid_at) un += p.network_fee; });
-    h += '<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + esc(v.status) + '</span><div class="mute">' + esc(v.category) + ' · ' + esc(v.address || '') + '<br>' + esc(v.contact_name || '') + ' ' + esc(v.phone || '') + '</div>' +
+    h += '<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + t('st_' + v.status) + '</span><div class="mute">' + esc(v.category) + ' · ' + esc(v.address || '') + '<br>' + esc(v.contact_name || '') + ' ' + esc(v.phone || '') + '</div>' +
       '<div class="row"><span>' + t('unpaid_sum') + '</span><b>' + fmt(un) + ' ֏</b></div>' +
       (v.status !== 'active' ? '<button class="btn sm" onclick="setVenue(\'' + v.id + '\',\'active\')">' + t('approve') + '</button>' : '<button class="btn sm alt" onclick="setVenue(\'' + v.id + '\',\'hidden\')">' + t('hide') + '</button>') +
       (un > 0 ? '<button class="btn sm mint" onclick="markPaid(\'' + v.id + '\')">' + t('mark_paid') + '</button>' : '') + '</div>';
@@ -345,7 +346,7 @@ function ownerVenues() {
   return h + tabsBar(ownerTabs);
 }
 async function setVenue(id, st) { var r = await sb.rpc('approve_venue', { p_venue: id, p_status: st }); if (r.error) return toast(errText(r.error), true); await loadOwner(); render(); }
-async function markPaid(id) { var r = await sb.rpc('mark_paid', { p_venue: id, p_until: new Date().toISOString() }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
+async function markPaid(id) { var r = await sb.rpc('mark_paid', { p_venue: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
 function latestRules() {
   var seen = {}, out = []; (S.data.rules || []).forEach(function (r) { var k = r.level + '|' + (r.category || '') + '|' + (r.venue_id || ''); if (!seen[k]) { seen[k] = 1; out.push(r); } }); return out;
 }
@@ -423,7 +424,7 @@ async function render() {
     if (!S.myVenues.length) html = regForm();
     else {
       if (!S.data.vp) { app.innerHTML = topbar() + '<p class="center mute">' + t('loading') + '</p>'; await loadVenue(); }
-      html = tab === 'vp' ? venuePurchases() : tab === 'rep' ? venueReport() : tab === 'team' ? venueTeam() : cashScreen();
+      var isMgr = curVenue().myRole === 'manager'; html = tab === 'vp' ? venuePurchases() : (tab === 'rep' && isMgr) ? venueReport() : (tab === 'team' && isMgr) ? venueTeam() : cashScreen();
     }
   } else {
     if (!S.data.bal) { app.innerHTML = topbar() + '<p class="center mute">' + t('loading') + '</p>'; await loadClient(); }
