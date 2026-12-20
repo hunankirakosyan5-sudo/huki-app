@@ -24,7 +24,7 @@ function toast(msg, bad) {
 function errText(e) {
   var m = (e && e.message) || String(e);
   var map = { 'not enough available points': t('not_enough'), 'gift unavailable': t('out_of_stock'), 'return period is over': t('refund_late'),
-    'client not found': t('client_not_found'), 'venue not active': t('pending_venue') };
+    'client not found': t('client_not_found'), 'venue not active': t('pending_venue'), 'venue paused': t('venue_paused_msg'), 'purchase refunded': t('error') };
   return map[m] || m;
 }
 function confetti() {
@@ -34,10 +34,15 @@ function confetti() {
   document.body.appendChild(c); setTimeout(function () { c.remove(); }, 3200);
 }
 function setLang(l) { S.lang = l; try { localStorage.setItem('huki_lang', l); } catch (e) {} render(); }
+var deferredInstall = null, notifUnread = 0, notifList = [];
+window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; if (S.user) render(); });
+async function installApp() { if (!deferredInstall) return; deferredInstall.prompt(); try { await deferredInstall.userChoice; } catch (e) {} deferredInstall = null; render(); }
 function topbar() {
-  return '<div class="top"><div class="logo">HuKi Club</div><div class="lang">' +
+  var bell = S.user ? '<button class="bell" onclick="go(\'notif\')">🔔' + (notifUnread ? '<i>' + notifUnread + '</i>' : '') + '</button> ' : '';
+  return '<div class="top"><div class="logo">HuKi Club</div><div class="lang">' + bell +
     '<button class="' + (S.lang === 'ru' ? 'on' : '') + '" onclick="setLang(\'ru\')">RU</button> ' +
-    '<button class="' + (S.lang === 'hy' ? 'on' : '') + '" onclick="setLang(\'hy\')">ՀԱՅ</button></div></div>';
+    '<button class="' + (S.lang === 'hy' ? 'on' : '') + '" onclick="setLang(\'hy\')">ՀԱՅ</button></div></div>' +
+    (deferredInstall && S.user ? '<button class="btn sm mint" onclick="installApp()">📲 ' + t('install') + '</button>' : '');
 }
 
 // ---------- запуск и вход ----------
@@ -45,6 +50,7 @@ async function init() {
   var r = await sb.auth.getSession(); S.user = r.data.session ? r.data.session.user : null;
   if (!S.user) { try { var c = JSON.parse(localStorage.getItem('huki_cred') || 'null'); if (c) { var rr = await sb.auth.signInWithPassword({ email: c.e, password: c.p }); if (!rr.error) S.user = rr.data.user; } } catch (e) {} }
   if (S.user) await loadProfile();
+  startPolling();
   render();
   sb.auth.onAuthStateChange(function (ev, session) {
     if (ev === 'SIGNED_OUT') { S.user = null; S.profile = null; render(); }
@@ -114,14 +120,48 @@ function header(extra) {
     '<button class="btn sm alt" onclick="logout()">' + t('logout') + '</button></div>' + (extra || '');
 }
 
+// ---------- уведомления ----------
+var pollTimer = null, lastNotifId = 0;
+function notifText(n) {
+  var d = n.data || {}, k = n.kind;
+  if (k === 'purchase') return t('n_purchase', { venue: d.venue, amount: fmt(d.amount) }) + ' ' + (d.points > 0 ? t('pts_earned', { n: fmt(d.points) }) : d.discount > 0 ? t('disc_got', { n: fmt(d.discount) }) : '');
+  if (k === 'gift_status') return t('n_gift_status', { title: d.title, status: t('order_' + d.status) });
+  if (k === 'venue_status') return t('n_venue_status', { name: d.name, status: t('st_' + d.status) });
+  return t('n_' + k, { venue: d.venue, amount: fmt(d.amount), title: d.title });
+}
+async function loadNotifs() {
+  if (!S.user) return;
+  var r = await sb.from('notifications').select('*').order('id', { ascending: false }).limit(40);
+  if (r.error) return;
+  var fresh = (r.data || []).filter(function (n) { return n.id > lastNotifId && !n.read; });
+  if (lastNotifId && fresh.length) { toast('🔔 ' + notifText(fresh[0])); }
+  if (r.data && r.data.length) lastNotifId = Math.max(lastNotifId, r.data[0].id);
+  notifList = r.data || []; var before = notifUnread; notifUnread = notifList.filter(function (n) { return !n.read; }).length;
+  if (before !== notifUnread && S.tab !== 'notif' && !document.getElementById('modal') && !S.scan) {
+    var bell = document.querySelector('.bell'); if (bell) bell.innerHTML = '🔔' + (notifUnread ? '<i>' + notifUnread + '</i>' : '');
+    if (fresh.length && S.profile && S.profile.role === 'client' && (S.tab === 'home' || S.tab === 'hist')) { S.data = {}; render(); }
+  }
+}
+function startPolling() { if (pollTimer) return; loadNotifs(); pollTimer = setInterval(loadNotifs, 30000); }
+function notifScreen() {
+  var h = header() + '<h2>🔔 ' + t('notifications') + '</h2><div class="card">';
+  if (!notifList.length) h += '<p class="mute">' + t('no_notif') + '</p>';
+  notifList.forEach(function (n) { h += '<div class="row"><div>' + (n.read ? '' : '<span class="pill ok">new</span> ') + esc(notifText(n)) + '<div class="mute">' + dt(n.created_at) + '</div></div></div>'; });
+  h += '</div><button class="btn alt" onclick="go(\'' + homeTab() + '\')">' + t('close') + '</button>';
+  return h;
+}
+function homeTab() { var p = S.profile; return p.role === 'owner' ? 'o_venues' : (S.myVenues.length ? 'cash' : 'home'); }
+
 // ---------- клиент ----------
 async function loadClient() {
   var d = S.data;
+  await sb.rpc('process_refund_timeouts');
   var b = await sb.rpc('my_balance'); d.bal = (b.data && b.data[0]) || { total: 0, available: 0, pending: 0 };
   var g = await sb.from('gifts').select('*').eq('active', true).order('price_points'); d.gifts = g.data || [];
   var p = await sb.from('purchases').select('*, venues(name)').eq('client_id', S.user.id).order('created_at', { ascending: false }).limit(60); d.purchases = p.data || [];
   var r = await sb.from('refunds').select('id, status, purchases(amount, points, venues(name))').eq('status', 'waiting_client'); d.refunds = r.data || [];
   var o = await sb.from('gift_orders').select('*, gifts(title)').eq('client_id', S.user.id).order('created_at', { ascending: false }).limit(20); d.orders = o.data || [];
+  var rv = await sb.rpc('my_reviews'); d.reviewed = {}; (rv.data || []).forEach(function (x) { d.reviewed[x.purchase_id] = 1; });
   var pr = await sb.from('profiles').select('last_choice, qr_code').eq('id', S.user.id).single(); if (pr.data) { S.profile.last_choice = pr.data.last_choice; S.profile.qr_code = pr.data.qr_code; }
 }
 function ringSvg(frac) {
@@ -149,7 +189,7 @@ function clientHome() {
     '<button class="' + (ch === 'points' ? 'on' : '') + '" onclick="setChoice(\'points\')">' + t('opt_points') + '</button></div><p class="mute">' + t('choose_hint') + '</p>';
   return h + tabsBar(clientTabs);
 }
-var clientTabs = [['home', 'home', '🏠'], ['gifts', 'gifts', '🎁'], ['hist', 'history', '🧾'], ['qr', 'myqr', '📱']];
+var clientTabs = [['home', 'home', '🏠'], ['shops', 'shops_tab', '🏪'], ['gifts', 'gifts', '🎁'], ['hist', 'history', '🧾'], ['qr', 'myqr', '📱']];
 async function setChoice(c) { var r = await sb.rpc('set_choice', { p_choice: c }); if (r.error) return toast(errText(r.error), true); S.profile.last_choice = c; render(); }
 async function answerRefund(id, yes) {
   var r = await sb.rpc(yes ? 'confirm_refund' : 'reject_refund', { p_refund: id }); if (r.error) return toast(errText(r.error), true);
@@ -159,7 +199,7 @@ function clientGifts() {
   var d = S.data, b = { available: Math.max(0, (d.bal || { available: 0 }).available) }, h = header() + '<h2>' + t('gifts') + '</h2><p class="mute">' + t('available') + ': <b>' + fmt(b.available) + '</b></p>';
   (d.gifts || []).forEach(function (g) {
     var can = b.available >= g.price_points && g.stock > 0, pct = Math.min(100, Math.round(100 * b.available / g.price_points));
-    h += '<div class="card"><div class="gift"><div class="ic">🎁</div><div style="flex:1"><h3>' + esc(g.title) + '</h3><div class="mute">' + fmt(g.price_points) + ' ' + t('pts') + ' · ' + t('left') + ' ' + g.stock + '</div>' +
+    h += '<div class="card"><div class="gift"><div class="ic">' + (g.image_url ? '<img src="' + esc(g.image_url) + '" alt="" style="width:60px;height:60px;border-radius:18px;object-fit:cover">' : '🎁') + '</div><div style="flex:1"><h3>' + esc(g.title) + '</h3><div class="mute">' + fmt(g.price_points) + ' ' + t('pts') + ' · ' + t('left') + ' ' + g.stock + '</div>' +
       '<div class="bar"><i style="width:' + pct + '%"></i></div></div></div>' +
       '<button class="btn mint" ' + (can ? '' : 'disabled') + ' onclick="askGift(\'' + g.id + '\')">' + (can ? t('get_gift') : (g.stock <= 0 ? t('out_of_stock') : t('not_enough'))) + '</button></div>';
   });
@@ -187,11 +227,43 @@ function clientHist() {
     h += '<div class="row"><div><b>' + esc(p.venues ? p.venues.name : '') + '</b><div class="mute">' + dt(p.created_at) + ' ' + st + '</div>' +
       (p.discount_amount > 0 ? '<div class="mute">' + t('disc_got', { n: fmt(p.discount_amount) }) + '</div>' : '') + '</div>' +
       '<div style="text-align:right">' + (p.points > 0 && p.status !== 'refunded' ? '<b style="color:var(--ok)">' + t('pts_earned', { n: fmt(p.points) }) + '</b>' : '') +
-      (p.status === 'confirmed' ? '<div><button class="btn sm alt" onclick="disputeP(\'' + p.id + '\')">' + t('dispute') + '</button></div>' : '') + '</div></div>';
+      (p.status === 'confirmed' ? '<div><button class="btn sm alt" onclick="disputeP(\'' + p.id + '\')">' + t('dispute') + '</button></div>' : '') +
+      (p.status !== 'refunded' && !(d.reviewed || {})[p.id] ? '<div><button class="btn sm mint" onclick="askReview(\'' + p.id + '\')">⭐ ' + t('leave_review') + '</button></div>' : '') + '</div></div>';
   });
   return h + '</div>' + tabsBar(clientTabs);
 }
 async function disputeP(id) { var r = await sb.rpc('dispute_purchase', { p_purchase: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadClient(); render(); }
+async function loadShops() { var r = await sb.rpc('public_venues'); S.data.shops = r.data || []; }
+function stars(n) { n = Math.round(n || 0); return '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n); }
+function clientShops() {
+  var h = header() + '<h2>' + t('shops_tab') + '</h2><p class="mute">' + t('shops_hint') + '</p>';
+  (S.data.shops || []).forEach(function (v) {
+    h += '<div class="card"><b>' + esc(v.name) + '</b> <span class="pill">' + esc(v.category || '') + '</span><div class="mute">' + esc(v.address || '') + '</div>' +
+      (v.rating ? '<div style="color:#f5a524;font-size:18px">' + stars(v.rating) + ' <span class="mute">' + v.rating + ' · ' + v.reviews + '</span></div>' : '') +
+      (v.offer ? '<p>🎯 ' + esc(v.offer) + '</p>' : '') +
+      (v.reviews > 0 ? '<button class="btn sm alt" onclick="showReviews(\'' + v.id + '\')">' + t('reviews') + '</button>' : '') + '</div>';
+  });
+  if (!(S.data.shops || []).length) h += '<div class="card"><p class="mute">' + t('no_data') + '</p></div>';
+  return h + tabsBar(clientTabs);
+}
+async function showReviews(id) {
+  var r = await sb.rpc('venue_reviews', { p_venue: id }); var h = '<h3>' + t('reviews') + '</h3>';
+  (r.data || []).forEach(function (x) { h += '<div class="row"><div><span style="color:#f5a524">' + stars(x.rating) + '</span> <b>' + esc(x.who || '') + '</b><div>' + esc(x.comment || '') + '</div></div></div>'; });
+  modal(h + '<button class="btn alt" onclick="closeModal()">' + t('close') + '</button>');
+}
+var reviewRating = 5;
+function askReview(id) {
+  reviewRating = 5;
+  modal('<h3>' + t('leave_review') + '</h3><div id="stars" style="font-size:34px;color:#f5a524;cursor:pointer"></div><textarea id="rv_text" rows="3" maxlength="300" placeholder="' + t('comment') + '"></textarea>' +
+    '<button class="btn" onclick="sendReview(\'' + id + '\')">' + t('send') + '</button><button class="btn alt" onclick="closeModal()">' + t('cancel') + '</button>');
+  drawStars();
+}
+function drawStars() { var el = document.getElementById('stars'); if (!el) return; var h = ''; for (var i = 1; i <= 5; i++) h += '<span onclick="reviewRating=' + i + ';drawStars()">' + (i <= reviewRating ? '★' : '☆') + '</span>'; el.innerHTML = h; }
+async function sendReview(id) {
+  var r = await sb.rpc('leave_review', { p_purchase: id, p_rating: reviewRating, p_comment: val('rv_text') });
+  if (r.error) return toast(errText(r.error), true);
+  closeModal(); toast(t('saved')); await loadClient(); render();
+}
 function clientQR() {
   var h = header() + '<h2>' + t('myqr') + '</h2><div class="card center"><div id="qr"></div><p class="mute">' + t('qr_hint') + '</p><p><b style="font-size:20px;letter-spacing:2px">' + esc(S.profile.qr_code || '') + '</b></p>' +
     '<button class="btn alt" onclick="refreshQR()">' + t('refresh_qr') + '</button>' + (S.qrArmed ? '<p class="mute">' + t('refresh_sure') + '</p>' : '') + '</div>';
@@ -209,7 +281,7 @@ async function refreshQR() {
 
 // ---------- заведение ----------
 function curVenue() { return S.myVenues.filter(function (v) { return v.id === S.venueId; })[0] || S.myVenues[0]; }
-var venueTabsAll = [['cash', 'cashier', '💳'], ['vp', 'purchases', '🧾'], ['rep', 'report', '📊'], ['team', 'team', '👥']];
+var venueTabsAll = [['cash', 'cashier', '💳'], ['vp', 'purchases', '🧾'], ['rep', 'report', '📊'], ['team', 'team', '👥'], ['set', 'settings', '⚙️']];
 function vTabs() { var v = curVenue(); return v && v.myRole === 'manager' ? venueTabsAll : venueTabsAll.slice(0, 2); }
 function regForm() {
   var h = header() + '<h2>' + t('reg_venue') + '</h2><div class="card"><label>' + t('v_name') + '</label><input id="v_name"><label>' + t('v_cat') + '</label><select id="v_cat">' +
@@ -232,6 +304,7 @@ function venueHeader() {
 function cashScreen() {
   var v = curVenue(); var h = venueHeader();
   if (v.status !== 'active') return h + '<div class="card"><p>' + t('pending_venue') + '</p></div>' + tabsBar(vTabs());
+  if (v.paused) h += '<div class="card" style="border:2px solid var(--sun)"><b>⏸ ' + t('venue_paused_msg') + '</b></div>';
   var c = S.data.client, lp = S.lastPurchase;
   h += '<div class="card"><label>' + t('client_code') + '</label><input id="c_code" placeholder="HK-XXXXXXXX" autocapitalize="characters" value="' + esc(c ? c.code : '') + '">' +
     '<div class="two"><button class="btn sm alt" style="width:100%" onclick="findClient()">' + t('find') + '</button>' +
@@ -277,6 +350,8 @@ function stopScan() { if (S.scan) { S.scan.on = false; try { S.scan.stream.getTr
 async function loadVenue() {
   var v = curVenue(); if (!v) return;
   var p = await sb.from('purchases').select('*').eq('venue_id', v.id).order('created_at', { ascending: false }).limit(300); S.data.vp = p.data || [];
+  var iv = await sb.from('invoices').select('*').eq('venue_id', v.id).order('created_at', { ascending: false }).limit(12); S.data.inv = iv.data || [];
+  var vf = await sb.from('venues').select('*').eq('id', v.id).single(); if (vf.data) Object.assign(v, vf.data);
   var s = await sb.from('venue_staff').select('user_id, role, profiles(display_name, phone)').eq('venue_id', v.id); S.data.staff = s.data || [];
 }
 function canRefund(p) { var v = curVenue(); return p.status === 'confirmed' && Date.now() < new Date(p.created_at).getTime() + v.return_days * 86400000; }
@@ -300,6 +375,10 @@ function venueReport() {
     '<div class="row"><span>' + t('total_fee') + '</span><b>' + fmt(a.fee) + ' ֏</b></div><div class="row"><span>' + t('unpaid') + '</span><b>' + fmt(a.unpaid) + ' ֏</b></div></div>' +
     '<button class="btn" style="background:linear-gradient(135deg,#e5484d,#ff6fa5)" onclick="csv(\'all\')">⬇ ' + t('red_act') + '</button>' +
     '<button class="btn mint" onclick="csv(\'green\')">⬇ ' + t('green_act') + ' (' + g.n + ')</button><p class="mute">' + t('report_hint') + '</p>';
+  h += '<h2>' + t('invoices') + '</h2><div class="card">';
+  if (!(S.data.inv || []).length) h += '<p class="mute">' + t('no_data') + '</p>';
+  (S.data.inv || []).forEach(function (i) { h += '<div class="row"><div>' + dt(i.created_at) + '<div class="mute">' + i.purchases_count + ' ' + t('purchases_n') + '</div></div><div style="text-align:right"><b>' + fmt(i.amount) + ' ֏</b><div><span class="pill ' + (i.paid ? 'ok' : 'warn') + '">' + (i.paid ? t('paid') : t('unpaid')) + '</span></div></div></div>'; });
+  h += '</div>';
   return h + tabsBar(vTabs());
 }
 function csv(kind) {
@@ -310,6 +389,16 @@ function csv(kind) {
   var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
   a.download = (kind === 'green' ? 'green_act_' : 'red_act_') + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); a.remove();
 }
+function venueSettings() {
+  var v = curVenue(), h = venueHeader() + '<h2>' + t('settings') + '</h2>';
+  h += '<div class="card"><h3>' + t('pause') + '</h3><p class="mute">' + t('pause_hint') + '</p><div class="seg"><button class="' + (!v.paused ? 'on' : '') + '" onclick="setPaused(false)">▶ ' + t('resume') + '</button><button class="' + (v.paused ? 'on' : '') + '" onclick="setPaused(true)">⏸ ' + t('pause') + '</button></div></div>';
+  h += '<div class="card"><h3>' + t('return_days') + '</h3><p class="mute">' + t('return_hint') + '</p><input id="s_days" type="number" min="1" max="60" value="' + v.return_days + '"><button class="btn sm" onclick="saveDays()">' + t('save') + '</button></div>';
+  h += '<div class="card"><h3>' + t('offer_label') + '</h3><p class="mute">' + t('offer_hint') + '</p><textarea id="s_offer" rows="2" maxlength="200">' + esc(v.offer || '') + '</textarea><button class="btn sm" onclick="saveOffer()">' + t('save') + '</button></div>';
+  return h + tabsBar(vTabs());
+}
+async function setPaused(p) { var r = await sb.rpc('set_venue_paused', { p_venue: curVenue().id, p_paused: p }); if (r.error) return toast(errText(r.error), true); curVenue().paused = p; toast(t('saved')); render(); }
+async function saveDays() { var r = await sb.rpc('set_return_days', { p_venue: curVenue().id, p_days: parseInt(val('s_days'), 10) }); if (r.error) return toast(errText(r.error), true); curVenue().return_days = parseInt(val('s_days'), 10); toast(t('saved')); }
+async function saveOffer() { var r = await sb.rpc('set_venue_offer', { p_venue: curVenue().id, p_offer: val('s_offer') }); if (r.error) return toast(errText(r.error), true); curVenue().offer = val('s_offer'); toast(t('saved')); }
 function venueTeam() {
   var v = curVenue(), h = venueHeader() + '<h2>' + t('team') + '</h2><div class="card">';
   (S.data.staff || []).forEach(function (s) { h += '<div class="row"><span>' + esc(s.profiles ? s.profiles.display_name || s.profiles.phone : '') + '<div class="mute">' + esc(s.profiles ? s.profiles.phone || '' : '') + '</div></span><span class="pill">' + (s.role === 'manager' ? t('role_manager') : t('role_cashier')) + '</span></div>'; });
@@ -324,9 +413,13 @@ async function addStaff() {
 }
 
 // ---------- владелец сети ----------
-var ownerTabs = [['o_venues', 'venues', '🏪'], ['o_rules', 'rules', '％'], ['o_gifts', 'gifts', '🎁'], ['o_orders', 'orders', '📦']];
+var ownerTabs = [['o_venues', 'venues', '🏪'], ['o_check', 'check_tab', '⚖️'], ['o_rules', 'rules', '％'], ['o_gifts', 'gifts', '🎁'], ['o_orders', 'orders', '📦']];
 async function loadOwner() {
   var d = S.data;
+  await sb.rpc('process_refund_timeouts');
+  var ck = await sb.from('purchases').select('*, venues(name), profiles(display_name, phone)').in('status', ['disputed', 'refund_requested']).order('created_at', { ascending: false }); d.check = ck.data || [];
+  var rf = await sb.from('refunds').select('purchase_id, status'); d.refStat = {}; (rf.data || []).forEach(function (x) { d.refStat[x.purchase_id] = x.status; });
+  var iv = await sb.from('invoices').select('*').eq('paid', false).order('created_at', { ascending: false }); d.invoices = iv.data || [];
   var v = await sb.from('venues').select('*').order('created_at', { ascending: false }); d.venues = v.data || [];
   var p = await sb.from('purchases').select('venue_id, network_fee, paid_at, status').eq('status', 'confirmed'); d.pur = p.data || [];
   var r = await sb.from('percent_rules').select('*').order('starts_at', { ascending: false }); d.rules = r.data || [];
@@ -340,13 +433,28 @@ function ownerVenues() {
     h += '<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + t('st_' + v.status) + '</span><div class="mute">' + esc(v.category) + ' · ' + esc(v.address || '') + '<br>' + esc(v.contact_name || '') + ' ' + esc(v.phone || '') + '</div>' +
       '<div class="row"><span>' + t('unpaid_sum') + '</span><b>' + fmt(un) + ' ֏</b></div>' +
       (v.status !== 'active' ? '<button class="btn sm" onclick="setVenue(\'' + v.id + '\',\'active\')">' + t('approve') + '</button>' : '<button class="btn sm alt" onclick="setVenue(\'' + v.id + '\',\'hidden\')">' + t('hide') + '</button>') +
-      (un > 0 ? '<button class="btn sm mint" onclick="markPaid(\'' + v.id + '\')">' + t('mark_paid') + '</button>' : '') + '</div>';
+      (un > 0 ? '<button class="btn sm mint" onclick="makeInvoice(\'' + v.id + '\')">' + t('make_invoice') + '</button><button class="btn sm alt" onclick="markPaid(\'' + v.id + '\')">' + t('mark_paid') + '</button>' : '') +
+      (d.invoices || []).filter(function (i) { return i.venue_id === v.id; }).map(function (i) { return '<div class="row"><span>' + t('invoices') + ' ' + dt(i.created_at) + ': <b>' + fmt(i.amount) + ' ֏</b> (' + i.purchases_count + ')</span><button class="btn sm" onclick="payInvoice(\'' + i.id + '\')">' + t('pay_invoice') + '</button></div>'; }).join('') + '</div>';
   });
   if (!(d.venues || []).length) h += '<p class="mute">' + t('no_data') + '</p>';
   return h + tabsBar(ownerTabs);
 }
 async function setVenue(id, st) { var r = await sb.rpc('approve_venue', { p_venue: id, p_status: st }); if (r.error) return toast(errText(r.error), true); await loadOwner(); render(); }
 async function markPaid(id) { var r = await sb.rpc('mark_paid', { p_venue: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
+async function makeInvoice(id) { var r = await sb.rpc('create_invoice', { p_venue: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
+async function payInvoice(id) { var r = await sb.rpc('pay_invoice', { p_invoice: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
+function ownerCheck() {
+  var h = header() + '<h2>⚖️ ' + t('check_tab') + '</h2><p class="mute">' + t('check_hint') + '</p>';
+  (S.data.check || []).forEach(function (p) {
+    var st = (S.data.refStat || {})[p.id];
+    h += '<div class="card"><b>' + esc(p.venues ? p.venues.name : '') + '</b> · ' + fmt(p.amount) + ' ֏ <span class="pill warn">' + t('ps_' + p.status) + (st === 'under_review' ? ' · 48h' : '') + '</span>' +
+      '<div class="mute">' + esc(p.profiles ? (p.profiles.display_name || '') + ' ' + (p.profiles.phone || '') : '') + ' · ' + dt(p.created_at) + '</div>' +
+      '<button class="btn sm" onclick="resolveP(\'' + p.id + '\',true)">' + t('cancel_purchase') + '</button><button class="btn sm alt" onclick="resolveP(\'' + p.id + '\',false)">' + t('keep_purchase') + '</button></div>';
+  });
+  if (!(S.data.check || []).length) h += '<div class="card"><p class="mute">' + t('no_data') + '</p></div>';
+  return h + tabsBar(ownerTabs);
+}
+async function resolveP(id, cancel) { var r = await sb.rpc('owner_resolve_purchase', { p_purchase: id, p_cancel: cancel }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
 function latestRules() {
   var seen = {}, out = []; (S.data.rules || []).forEach(function (r) { var k = r.level + '|' + (r.category || '') + '|' + (r.venue_id || ''); if (!seen[k]) { seen[k] = 1; out.push(r); } }); return out;
 }
@@ -386,11 +494,28 @@ function addRule() {
 function ownerGifts() {
   var h = header() + '<h2>' + t('gifts') + '</h2>';
   (S.data.allGifts || []).forEach(function (g) {
-    h += '<div class="card"><b>' + esc(g.title) + '</b> ' + (g.active ? '' : '<span class="pill warn">off</span>') + '<div class="two"><div><label>' + t('gift_price') + '</label><input id="g_p' + g.id + '" type="number" value="' + g.price_points + '"></div><div><label>' + t('gift_stock') + '</label><input id="g_s' + g.id + '" type="number" value="' + g.stock + '"></div></div>' +
-      '<button class="btn sm" onclick="saveGift(\'' + g.id + '\',' + g.active + ')">' + t('save') + '</button><button class="btn sm alt" onclick="saveGift(\'' + g.id + '\',' + (!g.active) + ')">' + (g.active ? t('hide') : t('activate')) + '</button></div>';
+    h += '<div class="card">' + (g.image_url ? '<img src="' + esc(g.image_url) + '" alt="" style="width:80px;height:80px;border-radius:18px;object-fit:cover;float:right">' : '') + '<b>' + esc(g.title) + '</b> ' + (g.active ? '' : '<span class="pill warn">off</span>') + '<div class="two"><div><label>' + t('gift_price') + '</label><input id="g_p' + g.id + '" type="number" value="' + g.price_points + '"></div><div><label>' + t('gift_stock') + '</label><input id="g_s' + g.id + '" type="number" value="' + g.stock + '"></div></div>' +
+      '<label class="btn sm alt" style="cursor:pointer">📷 ' + t('upload_photo') + '<input type="file" accept="image/*" style="display:none" onchange="uploadGiftPhoto(\'' + g.id + '\',this)"></label><button class="btn sm" onclick="saveGift(\'' + g.id + '\',' + g.active + ')">' + t('save') + '</button><button class="btn sm alt" onclick="saveGift(\'' + g.id + '\',' + (!g.active) + ')">' + (g.active ? t('hide') : t('activate')) + '</button></div>';
   });
   h += '<div class="card"><h3>' + t('add') + '</h3><label>' + t('gift_title') + '</label><input id="ng_t"><div class="two"><div><label>' + t('gift_price') + '</label><input id="ng_p" type="number"></div><div><label>' + t('gift_stock') + '</label><input id="ng_s" type="number" value="1"></div></div><button class="btn" onclick="addGift()">' + t('add') + '</button></div>';
   return h + tabsBar(ownerTabs);
+}
+function resizeImage(file, max) {
+  return new Promise(function (res, rej) {
+    var img = new Image(), url = URL.createObjectURL(file);
+    img.onload = function () { var k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); c.toBlob(function (b) { b ? res(b) : rej(new Error('img')); }, 'image/jpeg', 0.82); };
+    img.onerror = function () { rej(new Error('img')); }; img.src = url;
+  });
+}
+async function uploadGiftPhoto(id, inp) {
+  var f = inp.files && inp.files[0]; if (!f) return;
+  try {
+    var blob = await resizeImage(f, 800), name = id + '-' + Date.now() + '.jpg';
+    var up = await sb.storage.from('gifts').upload(name, blob, { contentType: 'image/jpeg', upsert: true }); if (up.error) return toast(errText(up.error), true);
+    var url = SB_URL + '/storage/v1/object/public/gifts/' + name;
+    var r = await sb.from('gifts').update({ image_url: url }).eq('id', id); if (r.error) return toast(errText(r.error), true);
+    toast(t('saved')); await loadOwner(); render();
+  } catch (e) { toast(t('error'), true); }
 }
 async function saveGift(id, active) {
   var r = await sb.from('gifts').update({ price_points: parseInt(val('g_p' + id), 10), stock: parseInt(val('g_s' + id), 10), active: active }).eq('id', id);
@@ -417,22 +542,25 @@ async function render() {
   document.body.classList.toggle('wide', !!(S.profile && (S.profile.role === 'owner' || S.myVenues.length)));
   if (!S.user || !S.profile) { app.innerHTML = authScreen(); return; }
   var role = S.profile.role, tab = S.tab, html = '';
+  if (tab === 'notif') { await loadNotifs(); sb.rpc('mark_notifications_read').then(function () { notifUnread = 0; var b = document.querySelector('.bell'); if (b) b.innerHTML = '🔔'; }); app.innerHTML = notifScreen(); return; }
   if (role === 'owner') {
     if (!S.data.venues) { app.innerHTML = topbar() + '<p class="center mute">' + t('loading') + '</p>'; await loadOwner(); }
-    html = tab === 'o_rules' ? ownerRules() : tab === 'o_gifts' ? ownerGifts() : tab === 'o_orders' ? ownerOrders() : ownerVenues();
+    html = tab === 'o_check' ? ownerCheck() : tab === 'o_rules' ? ownerRules() : tab === 'o_gifts' ? ownerGifts() : tab === 'o_orders' ? ownerOrders() : ownerVenues();
   } else if (S.myVenues.length || tab === 'reg') {
     if (!S.myVenues.length) html = regForm();
     else {
       if (!S.data.vp) { app.innerHTML = topbar() + '<p class="center mute">' + t('loading') + '</p>'; await loadVenue(); }
-      var isMgr = curVenue().myRole === 'manager'; html = tab === 'vp' ? venuePurchases() : (tab === 'rep' && isMgr) ? venueReport() : (tab === 'team' && isMgr) ? venueTeam() : cashScreen();
+      var isMgr = curVenue().myRole === 'manager'; html = tab === 'vp' ? venuePurchases() : (tab === 'rep' && isMgr) ? venueReport() : (tab === 'team' && isMgr) ? venueTeam() : (tab === 'set' && isMgr) ? venueSettings() : cashScreen();
     }
   } else {
     if (!S.data.bal) { app.innerHTML = topbar() + '<p class="center mute">' + t('loading') + '</p>'; await loadClient(); }
-    html = tab === 'gifts' ? clientGifts() : tab === 'hist' ? clientHist() : tab === 'qr' ? clientQR() : clientHome();
+    if (tab === 'shops' && !S.data.shops) await loadShops();
+    html = tab === 'shops' ? clientShops() : tab === 'gifts' ? clientGifts() : tab === 'hist' ? clientHist() : tab === 'qr' ? clientQR() : clientHome();
     if (S.profile.role === 'client' && !S.myVenues.length) html += '<p class="note"><a href="#" style="color:var(--violet)" onclick="S.tab=\'reg\';render();return false">' + t('reg_venue') + '</a></p>';
   }
   app.innerHTML = html;
   if (tab === 'qr' && role === 'client') drawQR();
   if (S.scan && document.getElementById('cam') && !document.getElementById('cam').srcObject) { document.getElementById('cam').srcObject = S.scan.stream; document.getElementById('cam').play(); }
 }
+if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); }); }
 init();
