@@ -198,7 +198,8 @@ function authScreen() {
 // ---------- общие вещи ----------
 function tabsBar(list) {
   return '<div class="tabs"><div class="in">' + list.map(function (x) {
-    return '<button class="' + (S.tab === x[0] ? 'on' : '') + '" onclick="go(\'' + x[0] + '\')"><span>' + x[2] + '</span>' + t(x[1]) + '</button>';
+    var lk = I18N[S.lang]['tab_' + x[1]] ? 'tab_' + x[1] : x[1];
+    return '<button class="' + (S.tab === x[0] ? 'on' : '') + '" onclick="go(\'' + x[0] + '\')"><span>' + x[2] + '</span><b class="tl">' + t(lk) + '</b></button>';
   }).join('') + '</div></div>';
 }
 function goHome() { stopScan(); if (S.user && S.profile) { S.tab = homeTab(); } else { S.loginKind = null; S.authMode = 'login'; } render(); window.scrollTo(0, 0); }

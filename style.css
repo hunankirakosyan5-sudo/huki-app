@@ -75,3 +75,10 @@ th{color:var(--mute);font-size:12px}
 .bell{border:0;background:#fff;border-radius:10px;padding:6px 10px;font-size:16px;cursor:pointer;box-shadow:var(--shadow);position:relative;margin-right:4px}
 .bell i{position:absolute;top:-6px;right:-6px;background:var(--bad);color:#fff;border-radius:99px;font-size:11px;font-style:normal;font-weight:800;padding:1px 6px}
 .tabs button{font-size:11px}
+
+/* нижнее меню: ничего не выходит за экран телефона */
+.tabs{box-sizing:border-box;padding:8px 6px}
+.tabs .in{box-sizing:border-box;max-width:min(440px,100%);gap:2px;padding:6px 4px;overflow:hidden}
+.tabs button{min-width:0;overflow:hidden;padding:8px 1px}
+.tabs .tl{display:block;font-weight:800;font-size:inherit;line-height:1.15;overflow-wrap:anywhere;word-break:break-word;hyphens:auto}
+@media (max-width:420px){.tabs button{font-size:10px}.tabs button span{font-size:19px}}
