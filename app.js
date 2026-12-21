@@ -47,7 +47,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
 async function installApp() { if (!deferredInstall) return; deferredInstall.prompt(); try { await deferredInstall.userChoice; } catch (e) {} deferredInstall = null; render(); }
 function topbar() {
   var bell = S.user ? '<button class="bell" onclick="go(\'notif\')">🔔' + (notifUnread ? '<i>' + notifUnread + '</i>' : '') + '</button> ' : '';
-  return '<div class="top"><div class="logo">HuKi Club</div><div class="lang">' + bell +
+  return '<div class="top"><div class="logo" onclick="goHome()" style="cursor:pointer">HuKi Club</div><div class="lang">' + bell +
     '<button class="bell" onclick="go(\'help\')">❓</button> <button class="' + (S.lang === 'ru' ? 'on' : '') + '" onclick="setLang(\'ru\')">RU</button> ' +
     '<button class="' + (S.lang === 'hy' ? 'on' : '') + '" onclick="setLang(\'hy\')">ՀԱՅ</button></div></div>' +
     (deferredInstall && S.user ? '<button class="btn sm mint" onclick="installApp()">📲 ' + t('install') + '</button>' : '');
@@ -201,6 +201,7 @@ function tabsBar(list) {
     return '<button class="' + (S.tab === x[0] ? 'on' : '') + '" onclick="go(\'' + x[0] + '\')"><span>' + x[2] + '</span>' + t(x[1]) + '</button>';
   }).join('') + '</div></div>';
 }
+function goHome() { stopScan(); if (S.user && S.profile) { S.tab = homeTab(); } else { S.loginKind = null; S.authMode = 'login'; } render(); window.scrollTo(0, 0); }
 function go(tab) { S.tab = tab; stopScan(); render(); }
 function header(extra) {
   return topbar() + '<div class="top"><div' + (S.profile && S.profile.role === 'client' && !S.myVenues.length ? ' onclick="go(\'prof\')" style="cursor:pointer"' : '') + '><b>' + esc((S.profile && S.profile.display_name) || '') + '</b><div class="mute">' + esc(S.profile ? S.profile.phone || '' : '') + '</div></div>' +
