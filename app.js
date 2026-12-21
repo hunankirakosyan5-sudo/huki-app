@@ -669,6 +669,7 @@ function helpScreen() {
   if (ph) { any = true; h += '<a class="btn alt" href="tel:+' + ph + '">📞 +' + ph + '</a>'; }
   if (!any) h += '<p class="mute center">' + t('help_soon') + '</p>';
   h += '</div>';
+  if (!deferredInstall && !(window.matchMedia && matchMedia('(display-mode: standalone)').matches)) h += '<div class="card"><p class="mute">📲 ' + t('install_hint') + '</p></div>';
   if (S.profile && S.profile.role === 'owner') {
     h += '<div class="card"><h3>' + t('help_edit') + '</h3><label>' + t('help_phone') + '</label><input id="h_phone" type="tel" value="' + esc(H.help_phone || '') + '">' +
       '<label>Viber</label><input id="h_viber" type="tel" value="' + esc(H.help_viber || '') + '"><label>WhatsApp</label><input id="h_wa" type="tel" value="' + esc(H.help_whatsapp || '') + '">' +
