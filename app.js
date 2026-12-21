@@ -7,6 +7,7 @@ var authStore = {
   setItem: function (k, v) { this._s().setItem(k, v); },
   removeItem: function (k) { try { localStorage.removeItem(k); sessionStorage.removeItem(k); } catch (e) {} }
 };
+function togglePass(b) { var i = document.getElementById('f_pass'); if (!i) return; var show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? '🙈' : '👁'; }
 function setKeep() { var c = document.getElementById('f_keep'); try { localStorage.setItem('huki_keep', c && !c.checked ? '0' : '1'); } catch (e) {} }
 var sb = supabase.createClient(SB_URL, SB_KEY, { auth: { storage: authStore } });
 
@@ -130,6 +131,41 @@ async function verifyCode() {
   try { localStorage.setItem('huki_cred', JSON.stringify({ e: j.email, p: j.password })); } catch (e) {}
   S.loginKind = null; S.user = r.data.user; await loadProfile(); render();
 }
+function resetScreen() {
+  var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1></div><div class="card pop"><h3>' + t('reset_title') + '</h3><p class="mute">' + t('reset_info') + '</p>' +
+    '<label>' + t('phone') + '</label><input id="r_phone" type="tel" inputmode="tel" value="' + esc(S.loginPhone || '') + '">' +
+    '<label>' + t('reset_code') + '</label><input id="r_code" inputmode="numeric" maxlength="8" autocomplete="one-time-code">' +
+    '<label>' + t('reset_newpass') + '</label><div style="position:relative"><input id="f_pass" type="password" autocomplete="new-password" placeholder="' + t('pass_hint') + '" style="padding-right:48px"><button type="button" onclick="togglePass(this)" aria-label="show/hide" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:22px;cursor:pointer;width:auto;padding:6px 10px;box-shadow:none">👁</button></div>' +
+    '<button class="btn" onclick="doReset()">' + t('reset_do') + '</button>' +
+    '<p class="center"><a href="#" onclick="S.loginKind=\'staff\';render();return false" style="color:var(--violet);font-weight:800">← ' + t('back') + '</a></p></div>';
+  return h;
+}
+async function doReset() {
+  var ph = val('r_phone'), code = val('r_code'), pw = document.getElementById('f_pass').value;
+  if (digits(ph).length < 8) return toast(t('bad_phone'), true);
+  if (!digits(code)) return toast(t('reset_code'), true);
+  if (pw.length < 8) return toast(t('weak_password'), true);
+  var res = await fetch(SB_URL + '/functions/v1/reset-password', { method: 'POST', headers: { 'Content-Type': 'application/json', 'apikey': SB_KEY }, body: JSON.stringify({ phone: '+' + digits(ph), code: code, password: pw }) });
+  var j = await res.json().catch(function () { return {}; });
+  if (!res.ok) return toast(t('reset_err_' + (j.error || 'failed')) || t('failed'), true);
+  setKeep();
+  var r = await sb.auth.signInWithPassword({ email: loginEmail(ph), password: pw });
+  if (r.error) { S.loginKind = 'staff'; S.loginPhone = ph; toast(t('reset_done')); return render(); }
+  S.user = r.data.user; await loadProfile(); toast(t('reset_done')); render();
+}
+async function makeReset() {
+  var ph = val('rs_phone');
+  if (digits(ph).length < 8) return toast(t('bad_phone'), true);
+  var r = await sb.rpc('make_reset_code', { p_phone: '+' + digits(ph) });
+  if (r.error) return toast(t('reset_err_not_staff'), true);
+  S.resetCode = r.data; S.resetFor = ph; render();
+}
+function resetCard() {
+  var h = '<div class="card"><h3>' + t('reset_owner_title') + '</h3><p class="mute">' + t('reset_owner_hint') + '</p><label>' + t('phone') + '</label><input id="rs_phone" type="tel" inputmode="tel" placeholder="+374 ..."><button class="btn" onclick="makeReset()">' + t('reset_make') + '</button>';
+  if (S.resetCode) h += '<p class="center" style="font-size:28px;font-weight:900;letter-spacing:4px">' + esc(S.resetCode) + '</p><p class="mute center">' + esc(S.resetFor || '') + ' · ' + t('reset_valid') + '</p>';
+  return h + '</div>';
+}
+
 function codeScreen() {
   var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1></div><div class="card pop"><h3>' + t('new_device_title') + '</h3><p class="mute">' + esc(S.loginPhone || '') + '</p>';
   if (S.noTg) h += '<p>' + t('tg_link_needed') + '</p><a class="btn" href="https://t.me/' + esc(S.botName || '') + '?start=login">✈️ ' + t('tg_open_bot') + '</a><button class="btn alt" onclick="sendCode()">' + t('code_get') + '</button>';
@@ -140,6 +176,7 @@ function codeScreen() {
 }
 function authScreen() {
   if (S.authMode !== 'register' && S.loginKind === 'code') return codeScreen();
+  if (S.authMode !== 'register' && S.loginKind === 'reset') return resetScreen();
   var reg = S.authMode === 'register', own = S.regRole === 'owner';
   var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1><p class="mute">' + t('tagline') + '</p></div><div class="card pop">';
   if (reg) h += '<div class="seg"><button class="' + (!own ? 'on' : '') + '" onclick="S.regRole=\'client\';render()">' + t('iam_client') + '</button>' +
@@ -147,10 +184,11 @@ function authScreen() {
     '<label>' + t('name') + '</label><input id="f_name" autocomplete="name">';
   if (reg && !own) h += '<label>' + t('address') + ' (' + t('optional') + ')</label><textarea id="f_addr0" rows="2" maxlength="300" placeholder="' + t('address_hint') + '"></textarea>';
   h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username" value="' + esc(!reg && S.loginKind === 'staff' ? S.loginPhone || '' : '') + '">';
-  if (reg ? own : S.loginKind === 'staff') h += '<label>' + t('password') + '</label><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '">'
+  if (reg ? own : S.loginKind === 'staff') h += '<label>' + t('password') + '</label><div style="position:relative"><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '" style="padding-right:48px"><button type="button" onclick="togglePass(this)" aria-label="show/hide" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:22px;cursor:pointer;width:auto;padding:6px 10px;box-shadow:none">👁</button></div>'
     + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="f_keep" type="checkbox" checked style="width:auto"> ' + t('remember_me') + '</label>';
   h += '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : (S.loginKind === 'staff' ? t('login') : t('next'))) + '</button>';
   if (reg && !own) h += '<p class="mute center">' + t('client_hint') + '</p>';
+  if (!reg && S.loginKind === 'staff') h += '<p class="center"><a href="#" onclick="S.loginKind=\'reset\';render();return false" style="color:var(--violet);font-weight:800">' + t('forgot_pass') + '</a></p>';
   if (!reg) h += '<p class="mute center">' + t('login_hint') + '</p>';
   h += '<p class="center"><a href="#" onclick="S.loginKind=null;S.authMode=\'' + (reg ? 'login' : 'register') + '\';render();return false" style="color:var(--violet);font-weight:800">' +
     (reg ? t('have_acc') : t('no_acc')) + '</a></p></div>';
@@ -635,6 +673,7 @@ function helpScreen() {
       '<label>Viber</label><input id="h_viber" type="tel" value="' + esc(H.help_viber || '') + '"><label>WhatsApp</label><input id="h_wa" type="tel" value="' + esc(H.help_whatsapp || '') + '">' +
       '<label>Telegram</label><input id="h_tg" value="' + esc(H.help_telegram || '') + '" placeholder="@username"><button class="btn" onclick="saveHelp()">' + t('save') + '</button></div>';
   }
+  if (S.profile && S.profile.role === 'owner') h += resetCard();
   return h + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
 }
 async function saveHelp() {
