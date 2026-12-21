@@ -230,7 +230,14 @@ async function loadNotifs() {
     if (fresh.length && S.profile && S.profile.role === 'client' && (S.tab === 'home' || S.tab === 'hist')) { S.data = {}; render(); }
   }
 }
-function startPolling() { if (pollTimer) return; loadNotifs(); pollTimer = setInterval(loadNotifs, 30000); syncPush(); }
+function startPolling() { if (pollTimer) return; loadNotifs(); pollTimer = setInterval(loadNotifs, 30000); syncPush(); armPushAsk(); }
+// как у всех приложений: системный запрос разрешения на уведомления при первом нажатии после входа
+var pushArmed = false;
+function armPushAsk() {
+  if (pushArmed || !pushSupported() || Notification.permission !== 'default') return;
+  pushArmed = true;
+  document.addEventListener('click', function () { if (Notification.permission === 'default') Notification.requestPermission().then(function (p) { if (p === 'granted') syncPush(); }); }, { once: true });
+}
 function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
 function b64ToBytes(s) { var p = '='.repeat((4 - s.length % 4) % 4), b = (s + p).replace(/-/g, '+').replace(/_/g, '/'), r = atob(b), o = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) o[i] = r.charCodeAt(i); return o; }
 async function syncPush() {
@@ -249,9 +256,8 @@ async function enablePush() {
 }
 function pushCard() {
   if (!pushSupported()) return '<div class="card"><p class="mute">' + t('push_unsupported') + '</p></div>';
-  if (Notification.permission === 'granted') return '<div class="card"><p class="mute">🔊 ' + t('push_enabled') + '</p></div>';
   if (Notification.permission === 'denied') return '<div class="card"><p class="mute">' + t('push_denied') + '</p></div>';
-  return '<div class="card"><b>🔊 ' + t('push_title') + '</b><p class="mute">' + t('push_hint') + '</p><button class="btn" onclick="enablePush()">' + t('push_on') + '</button></div>';
+  return '';
 }
 function notifScreen() {
   var h = header() + '<h2>🔔 ' + t('notifications') + '</h2>' + pushCard() + '<div class="card">';
@@ -699,6 +705,7 @@ async function applyTerms(id) { var r = await sb.rpc('apply_proposed_terms', { p
 async function render() {
   document.body.classList.toggle('wide', !!(S.profile && (S.profile.role === 'owner' || S.myVenues.length)));
   if (!S.user || !S.profile) { app.innerHTML = authScreen(); return; }
+  armPushAsk();
   var role = S.profile.role, tab = S.tab, html = '';
   if (tab === 'notif') { await loadNotifs(); sb.rpc('mark_notifications_read').then(function () { notifUnread = 0; var b = document.querySelector('.bell'); if (b) b.innerHTML = '🔔'; }); app.innerHTML = notifScreen(); return; }
   if (tab === 'help') { if (!S.help) await loadHelp(); app.innerHTML = helpScreen(); return; }
