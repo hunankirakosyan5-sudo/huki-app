@@ -1,7 +1,14 @@
 // HuKi Club: клиентское приложение (вход, клиент, заведение, владелец сети)
 var SB_URL = 'https://jttlkgxecnxcloguumng.supabase.co';
 var SB_KEY = 'sb_publishable_pD5bQuly52mMOnQ2u7k6qA_OQ65VgA_';
-var sb = supabase.createClient(SB_URL, SB_KEY);
+var authStore = {
+  _s: function () { try { return localStorage.getItem('huki_keep') === '0' ? sessionStorage : localStorage; } catch (e) { return window.localStorage; } },
+  getItem: function (k) { return this._s().getItem(k); },
+  setItem: function (k, v) { this._s().setItem(k, v); },
+  removeItem: function (k) { try { localStorage.removeItem(k); sessionStorage.removeItem(k); } catch (e) {} }
+};
+function setKeep() { var c = document.getElementById('f_keep'); try { localStorage.setItem('huki_keep', c && !c.checked ? '0' : '1'); } catch (e) {} }
+var sb = supabase.createClient(SB_URL, SB_KEY, { auth: { storage: authStore } });
 
 var S = { lang: 'ru', user: null, profile: null, myVenues: [], tab: 'home', authMode: 'login', regRole: 'client',
   data: {}, scan: null, venueId: null, lastPurchase: null, qrArmed: false };
@@ -77,7 +84,7 @@ async function doLogin() {
     try { var c = JSON.parse(localStorage.getItem('huki_cred') || 'null'); if (c && c.e === loginEmail(ph)) { var rr = await sb.auth.signInWithPassword({ email: c.e, password: c.p }); if (!rr.error) { S.user = rr.data.user; await loadProfile(); return render(); } } } catch (e) {}
     S.loginKind = 'code'; S.loginPhone = ph; S.codeSent = false; S.noTg = false; return render();
   }
-  var pw = pe.value;
+  var pw = pe.value; setKeep();
   var r = await sb.auth.signInWithPassword({ email: loginEmail(ph), password: pw });
   if (r.error) return toast(t('bad_login'), true);
   S.user = r.data.user; await loadProfile(); render();
@@ -94,6 +101,7 @@ async function doRegister() {
     body: JSON.stringify({ phone: '+' + digits(ph), password: pw, name: nm, role: isOwner ? 'venue_staff' : 'client', language: S.lang }) });
   var j = await res.json().catch(function () { return {}; });
   if (!res.ok) return toast(t(j.error || 'failed'), true);
+  setKeep();
   var r = await sb.auth.signInWithPassword({ email: loginEmail(ph), password: pw });
   if (r.error) return toast(t('failed'), true);
   if (!isOwner) { try { localStorage.setItem('huki_cred', JSON.stringify({ e: loginEmail(ph), p: pw })); } catch (e) {} }
@@ -139,7 +147,8 @@ function authScreen() {
     '<label>' + t('name') + '</label><input id="f_name" autocomplete="name">';
   if (reg && !own) h += '<label>' + t('address') + ' (' + t('optional') + ')</label><textarea id="f_addr0" rows="2" maxlength="300" placeholder="' + t('address_hint') + '"></textarea>';
   h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username" value="' + esc(!reg && S.loginKind === 'staff' ? S.loginPhone || '' : '') + '">';
-  if (reg ? own : S.loginKind === 'staff') h += '<label>' + t('password') + '</label><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '">';
+  if (reg ? own : S.loginKind === 'staff') h += '<label>' + t('password') + '</label><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '">'
+    + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="f_keep" type="checkbox" checked style="width:auto"> ' + t('remember_me') + '</label>';
   h += '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : (S.loginKind === 'staff' ? t('login') : t('next'))) + '</button>';
   if (reg && !own) h += '<p class="mute center">' + t('client_hint') + '</p>';
   if (!reg) h += '<p class="mute center">' + t('login_hint') + '</p>';
