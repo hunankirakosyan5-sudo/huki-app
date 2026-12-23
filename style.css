@@ -82,3 +82,7 @@ th{color:var(--mute);font-size:12px}
 .tabs button{min-width:0;overflow:hidden;padding:8px 1px}
 .tabs .tl{display:block;font-weight:800;font-size:inherit;line-height:1.15;overflow-wrap:anywhere;word-break:break-word;hyphens:auto}
 @media (max-width:420px){.tabs button{font-size:10px}.tabs button span{font-size:19px}}
+details.more{margin:14px 0 4px}
+details.more summary{cursor:pointer;font-weight:800;color:var(--violet);padding:8px 0}
+.map{height:300px;border-radius:18px;margin:10px 0;z-index:0;overflow:hidden}
+img.vph{width:100%;height:150px;object-fit:cover;border-radius:14px;margin-bottom:8px}
