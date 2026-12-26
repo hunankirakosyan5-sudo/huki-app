@@ -83,7 +83,7 @@ async function doLogin() {
     if (!k.data) return toast(t('no_such_phone'), true);
     if (k.data === 'staff') { S.loginKind = 'staff'; S.loginPhone = ph; return render(); }
     try { var c = JSON.parse(localStorage.getItem('huki_cred') || 'null'); if (c && c.e === loginEmail(ph)) { var rr = await sb.auth.signInWithPassword({ email: c.e, password: c.p }); if (!rr.error) { S.user = rr.data.user; await loadProfile(); return render(); } } } catch (e) {}
-    S.loginKind = 'code'; S.loginPhone = ph; S.codeSent = false; S.noTg = false; return render();
+    S.loginKind = 'pin'; S.loginPhone = ph; S.codeSent = false; S.noTg = false; return render();
   }
   var pw = pe.value; setKeep();
   var r = await sb.auth.signInWithPassword({ email: loginEmail(ph), password: pw });
@@ -97,9 +97,11 @@ async function doRegister() {
   if (!nm) return toast(t('name'), true);
   if (digits(ph).length < 8) return toast(t('bad_phone'), true);
   if (pw.length < 8) return toast(t('weak_password'), true);
+  var pin = isOwner ? '' : val('f_pin');
+  if (!isOwner && pinWeak(pin)) return toast(t('weak_pin'), true);
   var res = await fetch(SB_URL + '/functions/v1/signup', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'apikey': SB_KEY },
-    body: JSON.stringify({ phone: '+' + digits(ph), password: pw, name: nm, role: isOwner ? 'venue_staff' : 'client', language: S.lang, ref: isOwner ? '' : getRef() }) });
+    body: JSON.stringify({ phone: '+' + digits(ph), password: pw, name: nm, role: isOwner ? 'venue_staff' : 'client', language: S.lang, ref: isOwner ? '' : getRef(), pin: pin }) });
   var j = await res.json().catch(function () { return {}; });
   if (!res.ok) return toast(t(j.error || 'failed'), true);
   setKeep(); try { localStorage.removeItem('huki_ref'); } catch (e) {}
@@ -130,6 +132,36 @@ async function verifyCode() {
   if (r.error) return toast(t('failed'), true);
   try { localStorage.setItem('huki_cred', JSON.stringify({ e: j.email, p: j.password })); } catch (e) {}
   S.loginKind = null; S.user = r.data.user; await loadProfile(); render();
+}
+function pinWeak(p) { return !/^[0-9]{4}$/.test(p) || /^([0-9])\1{3}$/.test(p) || p === '1234' || p === '4321'; }
+function pinInput(id) { return '<input id="' + id + '" type="password" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="••••" style="text-align:center;font-size:24px;letter-spacing:10px">'; }
+function pinScreen() {
+  return topbar() + '<div class="center"><h1>' + t('app') + '</h1></div><div class="card pop"><h3>' + t('pin_title') + '</h3><p class="mute">' + esc(S.loginPhone || '') + '</p>' + pinInput('f_pin') +
+    '<button class="btn" onclick="doPin()">' + t('login') + '</button>' +
+    '<p class="center"><a href="#" onclick="S.loginKind=\'code\';render();return false" style="color:var(--violet);font-weight:800">' + t('pin_forgot') + '</a></p>' +
+    '<p class="center"><a href="#" onclick="S.loginKind=null;render();return false" style="color:var(--violet);font-weight:800">← ' + t('back') + '</a></p></div>';
+}
+async function doPin() {
+  var pin = val('f_pin'); if (pin.length !== 4 || S.pinBusy) return pin.length !== 4 ? toast(t('pin_hint'), true) : null;
+  S.pinBusy = true; var j;
+  try { j = await callLoginCode({ action: 'pin', phone: S.loginPhone, pin: pin }); } catch (e) { j = {}; }
+  S.pinBusy = false;
+  if (!j._ok) { if (j.error === 'no_pin') { S.loginKind = 'code'; toast(t('pin_none'), true); return render(); } var k = 'pin_err_' + j.error; return toast(t(k) !== k ? t(k) : t('failed'), true); }
+  var r = await sb.auth.signInWithPassword({ email: j.email, password: j.password });
+  if (r.error) return toast(t('failed'), true);
+  try { localStorage.setItem('huki_cred', JSON.stringify({ e: j.email, p: j.password })); } catch (e) {}
+  S.loginKind = null; S.user = r.data.user; await loadProfile(); render();
+}
+async function savePin() {
+  var p = val('np_pin'); if (pinWeak(p)) return toast(t('weak_pin'), true);
+  var r = await sb.rpc('set_my_pin', { p_pin: p }); if (r.error) return toast(t('failed'), true);
+  document.getElementById('np_pin').value = ''; toast(t('pin_saved'));
+}
+async function ownerResetPin() {
+  var ph = digits(val('op_phone')), p = val('op_pin'); if (ph.length === 9 && ph.charAt(0) === '0') ph = '374' + ph.slice(1); else if (ph.length === 8) ph = '374' + ph;
+  if (ph.length < 8) return toast(t('bad_phone'), true); if (pinWeak(p)) return toast(t('weak_pin'), true);
+  var r = await sb.rpc('owner_reset_pin', { p_phone: '+' + ph, p_pin: p }); if (r.error) return toast(t('pg_err_who'), true);
+  document.getElementById('op_pin').value = ''; toast(t('pin_saved'));
 }
 function resetScreen() {
   var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1></div><div class="card pop"><h3>' + t('reset_title') + '</h3>' +
@@ -185,6 +217,7 @@ function codeScreen() {
 }
 function authScreen() {
   if (S.authMode !== 'register' && S.loginKind === 'code') return codeScreen();
+  if (S.authMode !== 'register' && S.loginKind === 'pin') return pinScreen();
   if (S.authMode !== 'register' && S.loginKind === 'reset') return resetScreen();
   var reg = S.authMode === 'register', own = S.regRole === 'owner';
   var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1><p class="mute">' + t('tagline') + '</p></div><div class="card pop">';
@@ -194,6 +227,7 @@ function authScreen() {
     '<label>' + t('name') + '</label><input id="f_name" autocomplete="name">';
   if (reg && !own) h += '<label>' + t('address') + ' (' + t('optional') + ')</label><textarea id="f_addr0" rows="2" maxlength="300" placeholder="' + t('address_hint') + '"></textarea>';
   h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username" value="' + esc(!reg && S.loginKind === 'staff' ? S.loginPhone || '' : '') + '">';
+  if (reg && !own) h += '<label>' + t('pin_new') + '</label>' + pinInput('f_pin') + '<p class="mute">' + t('pin_hint') + '</p>';
   if (reg ? own : S.loginKind === 'staff') h += '<label>' + t('password') + '</label><div style="position:relative"><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '" style="padding-right:48px"><button type="button" onclick="togglePass(this)" aria-label="show/hide" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:22px;cursor:pointer;width:auto;padding:6px 10px;box-shadow:none">👁</button></div>'
     + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="f_keep" type="checkbox" checked style="width:auto"> ' + t('remember_me') + '</label>';
   h += '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : (S.loginKind === 'staff' ? t('login') : t('next'))) + '</button>';
@@ -222,10 +256,11 @@ function header(extra) {
 var pollTimer = null, lastNotifId = 0;
 function notifText(n) {
   var d = n.data || {}, k = n.kind;
-  if (k === 'purchase') return t('n_purchase', { venue: d.venue, amount: fmt(d.amount) }) + ' ' + (d.points > 0 ? t('pts_earned', { n: fmt(d.points) }) : d.discount > 0 ? t('disc_got', { n: fmt(d.discount) }) : '');
+  if (k === 'purchase') return t('n_purchase', { venue: d.venue, amount: fmt(d.amount) }) + ' ' + [d.discount > 0 ? t('disc_got', { n: fmt(d.discount) }) : '', d.points > 0 ? t('pts_earned', { n: fmt(d.points) }) : ''].filter(Boolean).join(' · ');
   if (k === 'gift_status') return t('n_gift_status', { title: d.title, status: t('order_' + d.status) });
   if (k === 'venue_status') return t('n_venue_status', { name: d.name, status: t('st_' + d.status) });
   if (k === 'claim') return t('n_claim', { client: d.client || '', amount: fmt(d.amount) });
+  if (k === 'points_gift') return t('n_points_gift', { from: d.from || '', n: fmt(d.points) });
   if (k === 'referral_bonus') return t('n_referral_bonus', { n: fmt(d.points) });
   return t('n_' + k, { venue: d.venue, amount: fmt(d.amount), title: d.title });
 }
@@ -289,6 +324,7 @@ async function loadClient() {
   var p = await sb.from('purchases').select('*, venues(name)').eq('client_id', S.user.id).order('created_at', { ascending: false }).limit(60); d.purchases = p.data || [];
   var r = await sb.from('refunds').select('id, status, purchases(amount, points, venues(name))').in('status', ['waiting_client', 'under_review']); d.refunds = r.data || [];
   var o = await sb.from('gift_orders').select('*, gifts(title)').eq('client_id', S.user.id).order('created_at', { ascending: false }).limit(20); d.orders = o.data || [];
+  var tr = await sb.from('points_ledger').select('points, note, created_at').not('note', 'is', null).eq('client_id', S.user.id).order('created_at', { ascending: false }).limit(30); d.transfers = tr.data || [];
   var rv = await sb.rpc('my_reviews'); d.reviewed = {}; (rv.data || []).forEach(function (x) { d.reviewed[x.purchase_id] = 1; });
   var pr = await sb.from('profiles').select('last_choice, qr_code').eq('id', S.user.id).single(); if (pr.data) { S.profile.last_choice = pr.data.last_choice; S.profile.qr_code = pr.data.qr_code; }
 }
@@ -314,7 +350,8 @@ function clientHome() {
   });
   var ch = S.profile.last_choice || 'points';
   h += '<h2>' + t('choose') + '</h2><div class="seg"><button class="' + (ch === 'discount' ? 'on' : '') + '" onclick="setChoice(\'discount\')">' + t('opt_discount') + '</button>' +
-    '<button class="' + (ch === 'points' ? 'on' : '') + '" onclick="setChoice(\'points\')">' + t('opt_points') + '</button></div><p class="mute">' + t('choose_hint') + '</p>';
+    '<button class="' + (ch === 'points' ? 'on' : '') + '" onclick="setChoice(\'points\')">' + t('opt_points') + '</button></div><p class="mute">' + t('choose_hint') + ' ' + t('mix_client') + '</p>';
+  h += '<div class="card"><h3>💝 ' + t('pg_btn') + '</h3><p class="mute">' + t('pg_hint') + '</p><button class="btn" onclick="pgModal()">' + t('pg_btn') + '</button></div>';
   h += '<div class="card"><h3>🎁 ' + t('invite_btn') + '</h3><p class="mute">' + t('invite_hint') + '</p><button class="btn mint" onclick="shareInvite()">📤 ' + t('invite_btn') + '</button></div>';
   return h + tabsBar(clientTabs);
 }
@@ -360,7 +397,13 @@ function clientHist() {
       (p.status === 'confirmed' ? '<div><button class="btn sm alt" onclick="disputeP(\'' + p.id + '\')">' + t('dispute') + '</button></div>' : '') +
       (p.status !== 'refunded' && !(d.reviewed || {})[p.id] ? '<div><button class="btn sm mint" onclick="askReview(\'' + p.id + '\')">⭐ ' + t('leave_review') + '</button></div>' : '') + '</div></div>';
   });
-  return h + '</div>' + tabsBar(clientTabs);
+  h += '</div>';
+  if ((d.transfers || []).length) {
+    h += '<div class="card"><h3>💝 ' + t('pg_hist') + '</h3>';
+    d.transfers.forEach(function (x) { h += '<div class="row"><div>' + t(x.points < 0 ? 'pg_out' : 'pg_in') + '<div class="mute">' + dt(x.created_at) + '</div></div><b>' + (x.points > 0 ? '+' : '') + fmt(x.points) + '</b></div>'; });
+    h += '</div>';
+  }
+  return h + tabsBar(clientTabs);
 }
 async function disputeP(id) { var r = await sb.rpc('dispute_purchase', { p_purchase: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadClient(); render(); }
 async function loadShops() { var r = await sb.rpc('public_venues'); S.data.shops = r.data || []; }
@@ -512,7 +555,7 @@ function cashScreen() {
     '<div class="two"><button class="btn sm alt" style="width:100%" onclick="findClient()">' + t('find') + '</button>' +
     '<button class="btn sm mint" style="width:100%" onclick="' + (S.scan ? 'stopScan();render()' : 'startScan()') + '">' + (S.scan ? t('stop_scan') : t('scan')) + '</button></div>' +
     (S.scan ? '<video id="cam" playsinline muted></video><canvas id="camc" style="display:none"></canvas>' : '') + '</div>';
-  if (c && c.id) h += '<div class="card pop"><b>' + esc(c.name || '') + '</b><div class="mute">' + t('client_chose') + ': ' + (c.choice === 'discount' ? t('opt_discount') : t('opt_points')) + '</div>' +
+  if (c && c.id) h += '<div class="card pop"><b>' + esc(c.name || '') + '</b><div class="mute">' + (curVenue().mix_discount_share ? t('mix_cash') : t('client_chose') + ': ' + (c.choice === 'discount' ? t('opt_discount') : t('opt_points'))) + '</div>' +
     '<label>' + t('amount') + '</label><input id="c_amt" type="number" inputmode="numeric" placeholder="20000"><button class="btn" onclick="doPurchase()">' + t('process') + '</button></div>';
   if (lp) h += '<div class="card pop" style="border:2px solid var(--mint)"><b style="color:var(--ok)">' + t('done') + '</b><div class="mute">' + t('to_pay') + '</div><div class="big">' + fmt(lp.to_pay) + ' ֏</div><p class="mute">' + t('notified') + '</p></div>';
   return h + tabsBar(vTabs());
@@ -680,10 +723,21 @@ function ownerRules() {
       '<div><label>' + t('disc_share') + '</label><input id="r_d' + r.id + '" type="number" value="' + r.discount_network_share + '"></div><div><label>' + t('pts_share') + '</label><input id="r_p' + r.id + '" type="number" value="' + r.points_network_share + '"></div></div>' +
       '<button class="btn sm" onclick="saveRule(\'' + r.id + '\')">' + t('save') + '</button></div>';
   });
+  if ((d.venues || []).length) {
+    h += '<div class="card"><h3>' + t('mix_title') + '</h3><p class="mute">' + t('mix_hint') + '</p>';
+    d.venues.forEach(function (v) { h += '<label>' + esc(v.name) + '</label><input id="mx_' + v.id + '" type="number" inputmode="numeric" min="1" max="99" placeholder="' + t('mix_empty') + '" value="' + (v.mix_discount_share || '') + '"><button class="btn sm" onclick="saveMix(\'' + v.id + '\')">' + t('save') + '</button>'; });
+    h += '</div>';
+  }
   h += '<div class="card"><h3>' + t('new_rule') + '</h3><label>' + t('level') + '</label><select id="n_lvl" onchange="ruleTarget()"><option value="all">' + t('lvl_all') + '</option><option value="category">' + t('lvl_category') + '</option><option value="venue">' + t('lvl_venue') + '</option></select>' +
     '<div id="n_target"></div><div class="two"><div><label>' + t('total_pct') + '</label><input id="n_t" type="number" step="0.1" value="10"></div><div></div><div><label>' + t('disc_share') + '</label><input id="n_d" type="number" value="30"></div><div><label>' + t('pts_share') + '</label><input id="n_p" type="number" value="50"></div></div>' +
     '<button class="btn" onclick="addRule()">' + t('add') + '</button></div>';
   return h + tabsBar(ownerTabs);
+}
+async function saveMix(id) {
+  var x = val('mx_' + id), n = x === '' || x === '0' ? null : Number(x);
+  if (n !== null && !(Number.isInteger(n) && n >= 1 && n <= 99)) return toast(t('mix_bad'), true);
+  var r = await sb.rpc('set_venue_mix', { p_venue: id, p_share: n }); if (r.error) return toast(errText(r.error), true);
+  toast(t('saved')); await loadOwner(); render();
 }
 function ruleTarget() {
   var l = val('n_lvl'), el = document.getElementById('n_target'), d = S.data;
@@ -764,6 +818,7 @@ async function loadHelp() { var r = await sb.from('app_settings').select('key, v
 function helpScreen() {
   var H = S.help || {}, h = header() + '<h2>' + t('help') + '</h2><p class="mute">' + t('help_hint') + '</p><div class="card">', any = false;
   var ph = digits(H.help_phone), vb = digits(H.help_viber), wa = digits(H.help_whatsapp), tg = (H.help_telegram || '').replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, '');
+  h += '<a class="btn" href="https://t.me/HuKiClubArm_bot?start=help" target="_blank" rel="noopener">✍️ ' + t('support_write') + '</a>'; any = true;
   if (vb) { any = true; h += '<a class="btn" href="viber://chat?number=%2B' + vb + '">💜 Viber</a>'; }
   if (wa) { any = true; h += '<a class="btn mint" href="https://wa.me/' + wa + '">💬 WhatsApp</a>'; }
   if (tg) { any = true; h += '<a class="btn alt" href="https://t.me/' + tg + '">✈️ Telegram</a>'; }
@@ -776,7 +831,7 @@ function helpScreen() {
       '<label>Viber</label><input id="h_viber" type="tel" value="' + esc(H.help_viber || '') + '"><label>WhatsApp</label><input id="h_wa" type="tel" value="' + esc(H.help_whatsapp || '') + '">' +
       '<label>Telegram</label><input id="h_tg" value="' + esc(H.help_telegram || '') + '" placeholder="@username"><button class="btn" onclick="saveHelp()">' + t('save') + '</button></div>';
   }
-  if (S.profile && S.profile.role === 'owner') h += resetCard();
+  if (S.profile && S.profile.role === 'owner') h += resetCard() + '<div class="card"><h3>' + t('pin_owner') + '</h3><p class="mute">' + t('pin_owner_hint') + '</p><label>' + t('phone') + '</label><input id="op_phone" type="tel" placeholder="+374 ..."><label>' + t('pin_new') + '</label>' + pinInput('op_pin') + '<button class="btn" onclick="ownerResetPin()">' + t('save') + '</button></div>';
   if (S.profile && S.profile.role !== 'client') h += changePassCard();
   return h + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
 }
@@ -794,7 +849,7 @@ async function openBot() { var r = await sb.rpc('bot_username'); if (r.data) win
 function profScreen() {
   var p = S.profile;
   return header() + '<h2>' + t('profile') + '</h2><div class="card"><label>' + t('address') + '</label><textarea id="p_addr" rows="3" maxlength="300" placeholder="' + t('address_hint') + '">' + esc(p.address || '') + '</textarea>' +
-    '<p class="mute">' + t('address_note') + '</p><button class="btn" onclick="saveAddress()">' + t('save') + '</button></div>' + tgCard() + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
+    '<p class="mute">' + t('address_note') + '</p><button class="btn" onclick="saveAddress()">' + t('save') + '</button></div>' + tgCard() + '<div class="card"><h3>' + t('pin_mine') + '</h3><p class="mute">' + t('pin_hint') + '</p>' + pinInput('np_pin') + '<button class="btn" onclick="savePin()">' + t('pin_save_btn') + '</button></div>' + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
 }
 async function saveAddress() { var a = val('p_addr'); var r = await sb.rpc('set_my_address', { p_address: a }); if (r.error) return toast(errText(r.error), true); S.profile.address = a || null; toast(t('saved')); }
 async function applyTerms(id) { var r = await sb.rpc('apply_proposed_terms', { p_venue: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
@@ -908,6 +963,28 @@ async function shareGift(id) {
 async function shareInvite() {
   var blob = await makeShareImage(t('tagline'), t('invite_btn'), null);
   doShare(t('invite_text'), blob);
+}
+
+// ---------- подарить баллы ----------
+function pgModal() {
+  var av = (S.data.bal && S.data.bal.available) || 0; if (!(av > 0)) return toast(t('pg_none'), true);
+  modal('<h3>' + t('pg_btn') + '</h3><p class="mute">' + t('pg_avail', { n: fmt(av) }) + '</p><label>' + t('pg_phone') + '</label><input id="pg_ph" type="tel" placeholder="+374 ...">' +
+    '<label>' + t('pg_points') + '</label><input id="pg_n" type="number" inputmode="numeric" min="1">' +
+    '<button class="btn" onclick="pgAsk()">' + t('pg_next') + '</button><button class="btn alt" onclick="closeModal()">' + t('cancel') + '</button>');
+}
+function pgAsk() {
+  var d8 = digits(val('pg_ph')); if (d8.length === 9 && d8.charAt(0) === '0') d8 = '374' + d8.slice(1); else if (d8.length === 8) d8 = '374' + d8;
+  var ph = '+' + d8, n = parseInt(val('pg_n'), 10), av = (S.data.bal && S.data.bal.available) || 0;
+  if (ph.replace(/\D/g, '').length < 8) return toast(t('pg_err_phone'), true);
+  if (!(n > 0) || n > av) return toast(t('not_enough'), true);
+  S.pg = { ph: ph, n: n }; closeModal();
+  modal('<h3>' + t('pg_confirm', { n: fmt(n), ph: esc(ph) }) + '</h3><p class="mute">' + t('pg_final') + '</p><button class="btn" id="pg_go" onclick="pgSend()">' + t('pg_send') + '</button><button class="btn alt" onclick="closeModal()">' + t('cancel') + '</button>');
+}
+async function pgSend() {
+  if (!S.pg || S.pgBusy) return; S.pgBusy = true;
+  var r = await sb.rpc('transfer_points', { p_phone: S.pg.ph, p_points: S.pg.n }); S.pgBusy = false;
+  if (r.error) { var m = r.error.message || ''; return toast(/recipient/.test(m) ? t('pg_err_who') : /not enough/.test(m) ? t('not_enough') : t('failed'), true); }
+  S.pg = null; closeModal(); confetti(); toast(t('pg_done')); S.data = {}; await render();
 }
 if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); }); }
 init();
