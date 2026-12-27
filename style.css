@@ -90,3 +90,5 @@ img.vph{width:100%;height:150px;object-fit:cover;border-radius:14px;margin-botto
 a.btn{text-decoration:none;text-align:center;box-sizing:border-box}
 
 .row>b,.row b.nw{white-space:nowrap;flex-shrink:0}
+.offer{background:#f6f3ff;border-radius:16px;padding:10px 12px;margin:10px 0}
+.offer label{margin-top:0}
