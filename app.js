@@ -683,6 +683,8 @@ async function loadOwner() {
 }
 function ownerVenues() {
   var d = S.data, h = header() + '<h2>' + t('venues') + '</h2>';
+  d.shops = d.venues || [];
+  h += '<div class="card"><h3>' + t('owner_map') + '</h3><div id="shopmap" class="map"></div><p class="mute">' + t((d.venues || []).some(function (v) { return v.lat != null; }) ? 'owner_map_tap' : 'owner_map_empty') + '</p></div>';
   (d.venues || []).forEach(function (v) {
     var un = 0; (d.pur || []).forEach(function (p) { if (p.venue_id === v.id && !p.paid_at) un += p.network_fee; });
     h += '<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + t('st_' + v.status) + '</span><div class="mute">' + esc(v.category) + ' · ' + esc(v.address || '') + '<br>' + esc(v.contact_name || '') + ' ' + esc(v.phone || '') + '</div>' +
@@ -744,6 +746,7 @@ function ruleTarget() {
   if (l === 'category') el.innerHTML = '<label>' + t('v_cat') + '</label><select id="n_key">' + t('cats').map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select>';
   else if (l === 'venue') el.innerHTML = '<label>' + t('lvl_venue') + '</label><select id="n_key">' + (d.venues || []).map(function (v) { return '<option value="' + v.id + '">' + esc(v.name) + '</option>'; }).join('') + '</select>';
   else el.innerHTML = '';
+  if (l === 'venue' && !(d.venues || []).length) el.innerHTML = '<p class="mute">' + t('rule_no_venues') + '</p>';
 }
 async function insertRule(base, tp, ds, ps) {
   var row = { level: base.level, category: base.category || null, venue_id: base.venue_id || null, total_pct: tp, discount_network_share: ds, points_network_share: ps, created_by: S.user.id };
@@ -757,6 +760,7 @@ function saveRule(id) {
 function addRule() {
   var l = val('n_lvl'), key = val('n_key'), base = { level: l };
   if (l === 'category') base.category = key; if (l === 'venue') base.venue_id = key;
+  if (l === 'venue' && !key) return toast(t('rule_no_venues'), true);
   insertRule(base, parseFloat(val('n_t')), parseFloat(val('n_d')), parseFloat(val('n_p')));
 }
 function ownerGifts() {
@@ -880,7 +884,7 @@ async function render() {
   app.innerHTML = html;
   if (role === 'client' && S.claimVenue && !document.getElementById('modal')) claimModal();
   if (tab === 'set') { drawSticker(); drawSetMap(); }
-  if (tab === 'shops' && role === 'client') drawShopMap();
+  if ((tab === 'shops' && role === 'client') || (role === 'owner' && tab === 'o_venues')) drawShopMap();
   if (tab === 'qr' && role === 'client') drawQR();
   if (S.scan && document.getElementById('cam') && !document.getElementById('cam').srcObject) { document.getElementById('cam').srcObject = S.scan.stream; document.getElementById('cam').play(); }
 }
