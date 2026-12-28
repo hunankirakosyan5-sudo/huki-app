@@ -439,7 +439,7 @@ function clientHist() {
 }
 async function disputeP(id) { var r = await sb.rpc('dispute_purchase', { p_purchase: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadClient(); render(); }
 async function loadShops() { var r = await sb.rpc('public_venues'); S.data.shops = r.data || []; var q = await sb.rpc('venue_offers'), m = {}; (q.data || []).forEach(function (x) { m[x.id] = x; }); S.data.shops.forEach(function (v) { v.q = m[v.id]; }); }
-function offerText(q) { return q.mix ? t('of_mix', { d: fmt(q.disc), p: fmt(q.pts) }) : t('of_or', { d: fmt(q.disc), p: fmt(q.pts) }); }
+function offerText(q) { if (q.mix && !(q.pts > 0)) return t('of_d1', { d: fmt(q.disc) }); if (q.mix && !(q.disc > 0)) return t('of_p1', { p: fmt(q.pts) }); return q.mix ? t('of_mix', { d: fmt(q.disc), p: fmt(q.pts) }) : t('of_or', { d: fmt(q.disc), p: fmt(q.pts) }); }
 function stars(n) { n = Math.round(n || 0); return '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n); }
 function distKm(a, b) { var R = 6371, dLat = (b.lat - a.lat) * Math.PI / 180, dLng = (b.lng - a.lng) * Math.PI / 180, x = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(a.lat * Math.PI / 180) * Math.cos(b.lat * Math.PI / 180) * Math.sin(dLng / 2) * Math.sin(dLng / 2); return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x)); }
 function navLink(v) { var android = /Android/i.test(navigator.userAgent); return android ? 'geo:' + v.lat + ',' + v.lng + '?q=' + v.lat + ',' + v.lng + '(' + encodeURIComponent(v.name) + ')' : 'https://www.google.com/maps/dir/?api=1&destination=' + v.lat + ',' + v.lng; }
@@ -594,7 +594,7 @@ function cashScreen() {
     (S.scan ? '<video id="cam" playsinline muted></video><canvas id="camc" style="display:none"></canvas>' : '') + '</div>';
   var gf = S.data.giftFound;
   if (gf) h += '<div class="card pop" style="border:2px solid var(--mint)"><h3>🎁 ' + esc(gf.title) + '</h3><div class="mute">' + esc(gf.name || '') + '</div>' + (gf.status === 'ready' ? '<button class="btn mint" onclick="redeemGift()">' + t('give_gift') + '</button>' : '<p style="color:var(--bad)"><b>' + t('gift_used') + '</b></p>') + '</div>';
-  if (c && c.id) h += '<div class="card pop"><b>' + esc(c.name || '') + '</b><div class="mute">' + (curVenue().mix_discount_share ? t('mix_cash') : t('client_chose') + ': ' + (c.choice === 'discount' ? t('opt_discount') : t('opt_points'))) + '</div>' +
+  if (c && c.id) h += '<div class="card pop"><b>' + esc(c.name || '') + '</b><div class="mute">' + (curVenue().mix_discount_share != null ? modeText(curVenue()) : t('client_chose') + ': ' + (c.choice === 'discount' ? t('opt_discount') : t('opt_points'))) + '</div>' +
     '<label>' + t('amount') + '</label><input id="c_amt" type="number" inputmode="numeric" placeholder="20000"><button class="btn" onclick="doPurchase()">' + t('process') + '</button></div>';
   if (lp) h += '<div class="card pop" style="border:2px solid var(--mint)"><b style="color:var(--ok)">' + t('done') + '</b><div class="mute">' + t('to_pay') + '</div><div class="big">' + fmt(lp.to_pay) + ' ֏</div><p class="mute">' + t('notified') + '</p></div>';
   return h + tabsBar(vTabs());
@@ -773,14 +773,26 @@ function venueRule(v) {
   var rs = latestRules(), f = function (l, k, x) { return rs.filter(function (r) { return r.level === l && (!k || r[k] === x); })[0]; };
   return f('venue', 'venue_id', v.id) || f('category', 'category', v.category) || f('all');
 }
+function venueMode(v) { var m = v.mix_discount_share; return m == null ? 'pick' : m === 100 ? 'disc' : m === 0 ? 'pts' : 'mix'; }
+function modeText(v) { return t('md_' + venueMode(v)); }
 function pctBox(v) {
-  var r = venueRule(v), own = r && r.level === 'venue';
-  return '<div class="offer"><label>' + t('vp_label') + '</label><div class="two"><input id="vp_' + v.id + '" type="number" inputmode="decimal" step="0.1" min="0.1" max="50" value="' + (own ? r.total_pct : '') + '" placeholder="' + (r ? r.total_pct + '%' : t('vp_ph')) + '"><button class="btn sm" style="width:100%;margin:0" onclick="savePct(\'' + v.id + '\')">' + t('save') + '</button></div>' +
-    '<p class="mute">' + (own ? t('vp_ok') : r ? t('vp_common', { n: r.total_pct }) : t('vp_none')) + '</p></div>';
+  var r = venueRule(v), own = r && r.level === 'venue', m = venueMode(v);
+  return '<div class="offer"><label>' + t('vp_label') + '</label><input id="vp_' + v.id + '" type="number" inputmode="decimal" step="0.1" min="0.1" max="50" value="' + (own ? r.total_pct : '') + '" placeholder="' + (r ? r.total_pct + '%' : t('vp_ph')) + '">' +
+    '<p class="mute">' + (own ? t('vp_ok') : r ? t('vp_common', { n: r.total_pct }) : t('vp_none')) + '</p>' +
+    '<label>' + t('md_label') + '</label><select id="md_' + v.id + '" onchange="document.getElementById(\'mxb_' + v.id + '\').style.display=this.value===\'mix\'?\'block\':\'none\'">' + ['pick', 'mix', 'disc', 'pts'].map(function (x) { return '<option value="' + x + '"' + (x === m ? ' selected' : '') + '>' + t('md_' + x) + '</option>'; }).join('') + '</select>' +
+    '<div id="mxb_' + v.id + '" style="display:' + (m === 'mix' ? 'block' : 'none') + '"><label>' + t('md_share') + '</label><input id="mx_' + v.id + '" type="number" inputmode="numeric" min="1" max="99" value="' + (m === 'mix' ? v.mix_discount_share : 50) + '"></div>' +
+    '<button class="btn" onclick="saveTerms(\'' + v.id + '\')">' + t('md_save') + '</button></div>';
 }
-async function savePct(id) {
-  var n = parseFloat(String(val('vp_' + id)).replace(',', '.')); if (!(n > 0 && n <= 50)) return toast(t('vp_bad'), true);
-  var r = await sb.rpc('set_venue_percent', { p_venue: id, p_pct: n }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render();
+async function saveTerms(id) {
+  var raw = val('vp_' + id), n = parseFloat(raw.replace(',', '.')), m = val('md_' + id), x = Number(val('mx_' + id));
+  var v = S.data.venues.filter(function (q) { return q.id === id; })[0], r0 = venueRule(v);
+  if (raw === '' && !r0) return toast(t('vp_need'), true);
+  if (raw !== '' && !(n > 0 && n <= 50)) return toast(t('vp_bad'), true);
+  if (m === 'mix' && !(Number.isInteger(x) && x >= 1 && x <= 99)) return toast(t('mix_bad'), true);
+  var r;
+  if (raw !== '' && !(r0 && r0.level === 'venue' && Number(r0.total_pct) === n)) { r = await sb.rpc('set_venue_percent', { p_venue: id, p_pct: n }); if (r.error) return toast(errText(r.error), true); }
+  r = await sb.rpc('set_venue_mix', { p_venue: id, p_share: m === 'pick' ? null : m === 'disc' ? 100 : m === 'pts' ? 0 : x }); if (r.error) return toast(errText(r.error), true);
+  toast(t('saved')); await loadOwner(); render();
 }
 function ownerVenues() {
   var d = S.data, h = header() + '<h2>' + t('venues') + '</h2>';
@@ -828,21 +840,10 @@ function ownerRules() {
       '<div><label>' + t('disc_share') + '</label><input id="r_d' + r.id + '" type="number" value="' + r.discount_network_share + '"></div><div><label>' + t('pts_share') + '</label><input id="r_p' + r.id + '" type="number" value="' + r.points_network_share + '"></div></div>' +
       '<button class="btn sm" onclick="saveRule(\'' + r.id + '\')">' + t('save') + '</button></div>';
   });
-  if ((d.venues || []).length) {
-    h += '<div class="card"><h3>' + t('mix_title') + '</h3><p class="mute">' + t('mix_hint') + '</p>';
-    d.venues.forEach(function (v) { h += '<label>' + esc(v.name) + '</label><input id="mx_' + v.id + '" type="number" inputmode="numeric" min="1" max="99" placeholder="' + t('mix_empty') + '" value="' + (v.mix_discount_share || '') + '"><button class="btn sm" onclick="saveMix(\'' + v.id + '\')">' + t('save') + '</button>'; });
-    h += '</div>';
-  }
   h += '<div class="card"><h3>' + t('new_rule') + '</h3><label>' + t('level') + '</label><select id="n_lvl" onchange="ruleTarget()"><option value="all">' + t('lvl_all') + '</option><option value="category">' + t('lvl_category') + '</option><option value="venue">' + t('lvl_venue') + '</option></select>' +
     '<div id="n_target"></div><div class="two"><div><label>' + t('total_pct') + '</label><input id="n_t" type="number" step="0.1" value="10"></div><div></div><div><label>' + t('disc_share') + '</label><input id="n_d" type="number" value="30"></div><div><label>' + t('pts_share') + '</label><input id="n_p" type="number" value="50"></div></div>' +
     '<button class="btn" onclick="addRule()">' + t('add') + '</button></div>';
   return h + tabsBar(ownerTabs);
-}
-async function saveMix(id) {
-  var x = val('mx_' + id), n = x === '' || x === '0' ? null : Number(x);
-  if (n !== null && !(Number.isInteger(n) && n >= 1 && n <= 99)) return toast(t('mix_bad'), true);
-  var r = await sb.rpc('set_venue_mix', { p_venue: id, p_share: n }); if (r.error) return toast(errText(r.error), true);
-  toast(t('saved')); await loadOwner(); render();
 }
 function ruleTarget() {
   var l = val('n_lvl'), el = document.getElementById('n_target'), d = S.data;
