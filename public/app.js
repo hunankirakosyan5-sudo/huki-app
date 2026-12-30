@@ -112,7 +112,7 @@ async function doRegister() {
 async function logout() {
   S.loginKind = null; stopScan();
   try { var reg = 'serviceWorker' in navigator && await navigator.serviceWorker.getRegistration(), sub = reg && reg.pushManager && await reg.pushManager.getSubscription(); if (sub) await sb.rpc('remove_push_sub', { p_endpoint: sub.endpoint }); } catch (e) {}
-  TK.clear(); S.user = null; S.profile = null; S.myVenues = []; S.venueId = null; S.data = {}; S.lists = {}; notifList = []; notifUnread = 0; render();
+  TK.clear(); S.user = null; S.profile = null; S.myVenues = []; S.venueId = null; S.data = {}; S.lists = {}; notifList = []; notifUnread = 0; S.push = ''; render();
 }
 
 function codeErr(e) { var k = 'code_err_' + e; return t(k) !== k ? t(k) : t('failed'); }
@@ -272,7 +272,7 @@ function startPolling() {
   if (pollTimer) return; var last = Date.now();
   // касса узнаёт о заявке за 20 секунд, остальные реже; свёрнутое приложение сервер не трогает
   pollTimer = setInterval(function () { var gap = S.myVenues.length ? 20000 : 120000; if (Date.now() - last >= gap) { last = Date.now(); loadNotifs(); } }, 5000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden && Date.now() - last > 15000) { last = Date.now(); loadNotifs(); } });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && S.user && S.push !== 'on') syncPush(); if (!document.hidden && Date.now() - last > 15000) { last = Date.now(); loadNotifs(); } });
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (e) { if (e.data === 'push') { last = Date.now(); loadNotifs(); } });
   syncPush(); armPushAsk();
 }
@@ -285,24 +285,31 @@ function armPushAsk() {
 }
 function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
 function b64ToBytes(s) { var p = '='.repeat((4 - s.length % 4) % 4), b = (s + p).replace(/-/g, '+').replace(/_/g, '/'), r = atob(b), o = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) o[i] = r.charCodeAt(i); return o; }
-async function syncPush() {
-  if (!pushSupported() || Notification.permission !== 'granted' || !S.user) return;
+async function syncPush(fresh) {
+  if (!pushSupported() || Notification.permission !== 'granted' || !S.user) { S.push = ''; return false; }
+  var was = S.push;
   try {
-    var reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
-    if (!sub) { var k = await sb.rpc('push_key'); if (k.error || !k.data) return; sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(k.data) }); }
-    var j = sub.toJSON(); await sb.rpc('save_push_sub', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
-  } catch (e) {}
+    var reg = await Promise.race([navigator.serviceWorker.ready, new Promise(function (_, no) { setTimeout(function () { no(new Error('sw timeout')); }, 10000); })]), sub = await reg.pushManager.getSubscription();
+    if (sub && fresh) { await sb.rpc('remove_push_sub', { p_endpoint: sub.endpoint }); await sub.unsubscribe(); sub = null; }
+    if (!sub) { var k = await sb.rpc('push_key'); if (k.error || !k.data) throw new Error('key'); sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(k.data) }); }
+    var j = sub.toJSON(), r = await sb.rpc('save_push_sub', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth }); if (r.error) throw new Error(r.error.message);
+    S.push = 'on';
+  } catch (e) { S.push = 'err: ' + (e.name || '') + ' ' + (e.message || ''); }
+  if (S.push !== was && S.tab === 'notif') render();
+  return S.push === 'on';
 }
 async function enablePush() {
   if (!pushSupported()) return toast(t('push_unsupported'), true);
   var perm = await Notification.requestPermission();
   if (perm !== 'granted') { toast(t('push_denied'), true); return render(); }
-  await syncPush(); toast(t('push_enabled')); render();
+  var ok = await syncPush(true); toast(t(ok ? 'push_enabled' : 'push_fail'), !ok); render();
 }
+async function testPush() { var r = await sb.rpc('push_test'); toast(r.error ? t('failed') : t('push_test_sent'), !!r.error); }
 function pushCard() {
   if (!pushSupported()) return '<div class="card"><p class="mute">' + t('push_unsupported') + '</p></div>';
   if (Notification.permission === 'denied') return '<div class="card"><p class="mute">' + t('push_denied') + '</p></div>';
-  return '';
+  if (Notification.permission === 'granted' && S.push === 'on') return '<div class="card"><p>✅ ' + t('push_enabled') + '</p><button class="btn alt" onclick="testPush()">' + t('push_test') + '</button><p class="center"><a href="#" onclick="enablePush();return false" style="color:var(--violet);font-weight:800">' + t('push_again') + '</a></p></div>';
+  return '<div class="card"><h3>' + t('push_title') + '</h3><p class="mute">' + t('push_hint') + '</p><button class="btn" onclick="enablePush()">' + t('push_on') + '</button>' + (/^err/.test(S.push || '') ? '<p class="mute">' + t('push_fail') + ' (' + esc(S.push.slice(5, 120)) + ')</p>' : '') + '</div>';
 }
 function notifScreen() {
   var h = header() + '<h2>🔔 ' + t('notifications') + '</h2>' + pushCard() + '<div class="card">';
