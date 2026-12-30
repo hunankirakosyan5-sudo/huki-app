@@ -1,0 +1,14 @@
+{
+  "name": "huki-club",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "1.2.2"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}
