@@ -1804,3 +1804,14 @@ create or replace function trg_venue_new() returns trigger language plpgsql secu
 begin if new.status = 'pending' then perform notify_owners('venue_new', jsonb_build_object('venue', new.name)); end if; return new; end $$;
 create trigger venue_new_notify after insert on venues for each row execute function trg_venue_new();
 revoke execute on function trg_venue_new() from public;
+
+-- пробное уведомление самому себе (кнопка в разделе «Уведомления»)
+create or replace function push_test() returns void language plpgsql security definer set search_path to 'public' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  if exists (select 1 from notifications where user_id = auth.uid() and kind = 'test' and created_at > now() - interval '8 seconds') then return; end if;
+  delete from notifications where user_id = auth.uid() and kind = 'test';
+  perform notify(auth.uid(), 'test', '{}'::jsonb);
+end $$;
+insert into api_fns(name, lvl) values ('push_test', 'user');
+revoke execute on function push_test() from public;

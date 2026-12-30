@@ -59,7 +59,7 @@ async function push(env, users) {
     const S = await secrets(env); if (!S.vapid_private) return;
     const subs = (await svc(env, 'svc_push_subs', { p_users: [...new Set(users)] })).d || [], gone = [];
     await Promise.all(subs.slice(0, 40).map(async (s) => {
-      try { const r = await fetch(s.endpoint, { method: 'POST', headers: { TTL: '86400', Urgency: 'high', 'Content-Length': '0', Authorization: await vapidAuth(S, s.endpoint) } }); if (r.status === 404 || r.status === 410) gone.push(s.id); } catch (e) {}
+      try { const r = await fetch(s.endpoint, { method: 'POST', headers: { TTL: '86400', Urgency: 'high', 'Content-Length': '0', Authorization: await vapidAuth(S, s.endpoint) } }); if (r.status === 404 || r.status === 410) gone.push(s.id); if (!r.ok) console.log('push', r.status, new URL(s.endpoint).host, (await r.text()).slice(0, 200)); } catch (e) { console.log('push net', e.message); }
     }));
     if (gone.length) await svc(env, 'svc_push_gone', { p_ids: gone });
   } catch (e) { console.log('push', e.message); }
