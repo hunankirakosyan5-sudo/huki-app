@@ -1798,3 +1798,9 @@ revoke execute on all functions in schema public from public;
 
 -- ключи создаются прямо в базе, их никто не видит
 insert into internal_secrets(key, value) select k, encode(gen_random_bytes(32),'hex') from unnest(array['auth_key','bot_webhook_secret','import_code']) k;
+
+-- новая заявка заведения: сигнал владельцу сети
+create or replace function trg_venue_new() returns trigger language plpgsql security definer set search_path to 'public' as $$
+begin if new.status = 'pending' then perform notify_owners('venue_new', jsonb_build_object('venue', new.name)); end if; return new; end $$;
+create trigger venue_new_notify after insert on venues for each row execute function trg_venue_new();
+revoke execute on function trg_venue_new() from public;
