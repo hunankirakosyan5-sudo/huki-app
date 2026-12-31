@@ -1815,3 +1815,83 @@ begin
 end $$;
 insert into api_fns(name, lvl) values ('push_test', 'user');
 revoke execute on function push_test() from public;
+
+-- владельцу: с каждой покупки кому сколько (комиссия, выгода клиента, бонусы, остаток сети)
+create index ledger_bonus on points_ledger(created_at) where kind = 'bonus' and purchase_id is not null;
+create or replace function _dash(p_days int) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare f timestamptz := case when p_days > 0 then now() - make_interval(days => p_days) else '-infinity' end; r jsonb; rate numeric; b bigint;
+begin
+  select value into rate from settings where key = 'points_per_dram';
+  select coalesce(sum(points),0) into b from points_ledger where kind = 'bonus' and purchase_id is not null and created_at >= f;
+  select jsonb_build_object('n', count(*), 'turnover', coalesce(sum(amount),0), 'fee', coalesce(sum(network_fee),0), 'points', coalesce(sum(points),0), 'discounts', coalesce(sum(discount_amount),0),
+    'cost_points', ceil(coalesce(sum(points),0) / rate), 'cost_bonus', ceil(b / rate), 'paid', coalesce(sum(network_fee) filter (where paid_at is not null),0),
+    'income', coalesce(sum(network_fee),0) - ceil(coalesce(sum(points),0) / rate) - ceil(b / rate)) into r
+    from purchases where status <> 'refunded' and created_at >= f;
+  r := r || jsonb_build_object('buyers', (select count(*) from (select 1 from purchases where status <> 'refunded' and created_at >= f group by client_id) x),
+    'clients', (select count(*) from profiles where role = 'client'), 'clients_new', (select count(*) from profiles where role = 'client' and created_at >= f),
+    'points_live', (select coalesce(sum(points),0) from points_ledger where expires_at is null or expires_at > now() or points < 0));
+  r := r || jsonb_build_object('gift_fund', ceil(greatest((r->>'points_live')::numeric,0) / rate));
+  insert into dash_cache(days, data, at) values (p_days, r, clock_timestamp()) on conflict (days) do update set data = excluded.data, at = excluded.at;
+  return r;
+end $$;
+create or replace function owner_purchases(p_off int default 0) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare r jsonb; rate numeric;
+begin
+  perform _must_owner();
+  select value into rate from settings where key = 'points_per_dram';
+  select coalesce(jsonb_agg(jsonb_build_object('id',x.id,'venue',v.name,'client',c.display_name,'amount',x.amount,'status',x.status,'created_at',x.created_at,'fee',x.network_fee,'discount',x.discount_amount,'points',x.points,'bonus',x.b,
+      'left', x.network_fee - ceil(x.points / rate) - ceil(x.b / rate)) order by x.created_at desc, x.id), '[]') into r
+    from (select p.*, (select coalesce(sum(l.points),0) from points_ledger l where l.purchase_id = p.id and l.kind = 'bonus') b from purchases p order by p.created_at desc, p.id offset greatest(coalesce(p_off,0),0) limit 21) x
+    join venues v on v.id = x.venue_id join profiles c on c.id = x.client_id;
+  return r;
+end $$;
+insert into api_fns(name, lvl) values ('owner_purchases', 'user');
+revoke execute on function _dash(int), owner_purchases(int) from public;
+
+-- видео подарка: ссылка (YouTube, Instagram, TikTok...)
+alter table gifts add column video_url text;
+drop function gift_save(uuid,text,bigint,int,boolean,uuid,bigint,text);
+create function gift_save(p_id uuid, p_title text, p_price bigint, p_stock int, p_active boolean, p_venue uuid, p_cost bigint, p_image text default null, p_video text default null) returns uuid language plpgsql security definer set search_path to 'public' as $$
+declare g uuid := p_id; vd text := left(trim(coalesce(p_video,'')),500);
+begin
+  perform _must_owner();
+  if coalesce(p_price,0) <= 0 or coalesce(p_stock,-1) < 0 then raise exception 'bad value'; end if;
+  if vd <> '' and vd !~ '^https://[^\s"''<>]+$' then raise exception 'bad video'; end if;
+  if g is null then
+    if length(trim(coalesce(p_title,''))) = 0 then raise exception 'bad value'; end if;
+    insert into gifts(title, price_points, stock, active, venue_id, image_url, video_url) values (left(trim(p_title),120), p_price, p_stock, coalesce(p_active,true), p_venue, p_image, nullif(vd,'')) returning id into g;
+  else
+    update gifts set price_points = p_price, stock = p_stock, active = coalesce(p_active, active), venue_id = p_venue, image_url = coalesce(p_image, image_url), video_url = case when p_video is null then video_url else nullif(vd,'') end, title = coalesce(nullif(left(trim(p_title),120),''), title) where id = g;
+    if not found then raise exception 'no gift'; end if;
+  end if;
+  insert into gift_costs(gift_id, cost) values (g, case when p_venue is null then 0 else greatest(coalesce(p_cost,0),0) end) on conflict (gift_id) do update set cost = excluded.cost;
+  return g;
+end $$;
+create or replace function gift_list(p_big boolean, p_q text default null, p_off int default 0) returns jsonb language sql stable security definer set search_path to 'public' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id',id,'title',title,'price_points',price_points,'stock',stock,'image_url',image_url,'video_url',video_url,'venue_id',venue_id,'venues',case when vn is not null then jsonb_build_object('name',vn,'address',va) end) order by price_points, id), '[]') from (
+    select g.*, v.name vn, v.address va from gifts g left join venues v on v.id = g.venue_id
+    where g.active and (case when p_big then g.price_points > 2000 else g.price_points <= 2000 end) and (g.venue_id is null or (v.status = 'active' and not v.paused))
+      and (coalesce(p_q,'') = '' or g.title ilike '%' || p_q || '%' or v.name ilike '%' || p_q || '%')
+    order by g.price_points, g.id offset greatest(coalesce(p_off,0),0) limit 21) x $$;
+-- владельцу: деньги по каждому заведению
+create or replace function owner_money(p_q text default null, p_off int default 0) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare rate numeric;
+begin
+  perform _must_owner(); select value into rate from settings where key = 'points_per_dram';
+  return (select coalesce(jsonb_agg(jsonb_build_object('id',v.id,'name',v.name,'n',s.n,'turnover',s.t,'fee',s.fee,'paid',s.paid,'wait',s.fee-s.paid,'gifts',ceil(s.pts/rate)+ceil(b.b/rate),'left',s.fee-ceil(s.pts/rate)-ceil(b.b/rate)) order by v.name, v.id), '[]') from (
+      select id, name from venues where status <> 'pending' and (coalesce(p_q,'') = '' or name ilike '%' || p_q || '%') order by name, id offset greatest(coalesce(p_off,0),0) limit 21) v
+    cross join lateral (select count(*) n, coalesce(sum(amount),0) t, coalesce(sum(network_fee),0) fee, coalesce(sum(network_fee) filter (where paid_at is not null),0) paid, coalesce(sum(points),0) pts from purchases p where p.venue_id = v.id and p.status <> 'refunded') s
+    cross join lateral (select coalesce(sum(l.points),0) b from points_ledger l join purchases p on p.id = l.purchase_id where l.kind = 'bonus' and l.purchase_id is not null and p.venue_id = v.id) b);
+end $$;
+-- владельцу: баллы каждого клиента
+create or replace function owner_clients(p_q text default null, p_off int default 0) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare rate numeric; d text := regexp_replace(coalesce(p_q,''), '\D', '', 'g');
+begin
+  perform _must_owner(); select value into rate from settings where key = 'points_per_dram';
+  return (select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name,'phone',c.phone,'n',k.n,'spent',k.s,'total',greatest(b.tot,0),'ready',greatest(least(available_points(c.id), b.tot),0),'drams',ceil(greatest(b.tot,0)/rate)) order by c.created_at desc, c.id), '[]') from (
+      select id, display_name, phone, created_at from profiles where role = 'client' and (coalesce(p_q,'') = '' or display_name ilike '%' || p_q || '%' or (length(d) >= 4 and digits like '%' || d || '%')) order by created_at desc, id offset greatest(coalesce(p_off,0),0) limit 21) c
+    cross join lateral (select coalesce(sum(points),0) tot from points_ledger where client_id = c.id and (expires_at is null or expires_at > now() or points < 0)) b
+    cross join lateral (select count(*) n, coalesce(sum(amount),0) s from purchases where client_id = c.id and status <> 'refunded') k);
+end $$;
+insert into api_fns(name, lvl) values ('owner_money', 'user'), ('owner_clients', 'user');
+revoke execute on function gift_save(uuid,text,bigint,int,boolean,uuid,bigint,text,text), owner_money(text,int), owner_clients(text,int) from public;
