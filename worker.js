@@ -1,4 +1,4 @@
-// HuKi Club: сервер на Cloudflare Workers. База Neon, один запрос = одно действие.
+// HuKi Joy: сервер на Cloudflare Workers. База Neon, один запрос = одно действие.
 import { neon, neonConfig } from '@neondatabase/serverless';
 
 const enc = new TextEncoder();
@@ -79,7 +79,7 @@ async function telegram(env, req) {
     if (con && S.support_connect && con[2] === S.support_connect) {
       await svc(env, 'svc_set_secret', { p_key: 'support_chat_id', p_value: String(chat) });
       await svc(env, 'svc_set_secret', { p_key: 'support_connect', p_value: crypto.randomUUID().replace(/-/g, '').slice(0, 12) }); await secrets(env, true);
-      return say('✅ Эта группа подключена к поддержке HuKi Club. Чтобы ответить человеку, нажмите «Ответить» на его сообщение.');
+      return say('✅ Эта группа подключена к поддержке HuKi Joy. Чтобы ответить человеку, нажмите «Ответить» на его сообщение.');
     }
     if (m.migrate_to_chat_id && String(chat) === S.support_chat_id) { await svc(env, 'svc_set_secret', { p_key: 'support_chat_id', p_value: String(m.migrate_to_chat_id) }); await secrets(env, true); return; }
     if (String(chat) !== S.support_chat_id || !m.reply_to_message || text.startsWith('/')) return;
@@ -91,11 +91,11 @@ async function telegram(env, req) {
   if (m.contact) {
     if (!m.from || m.contact.user_id !== m.from.id) return say('Ուղարկեք հենց ձեր կոնտակտը ներքևի կոճակով։ / Отправьте именно свой контакт кнопкой ниже.');
     const ok = (await svc(env, 'svc_tg_link', { p_phone: m.contact.phone_number, p_chat: chat })).d;
-    return say(ok ? '✅ Պատրաստ է։ Մուտքի կոդերը կգան այստեղ։ / ✅ Готово! Теперь коды для входа будут приходить сюда.' : 'Այս համարը գրանցված չէ HuKi Club-ում։ Սկզբում գրանցվեք հավելվածում։ / Этот номер не зарегистрирован в HuKi Club. Сначала зарегистрируйтесь в приложении, потом вернитесь сюда.', { reply_markup: { remove_keyboard: true } });
+    return say(ok ? '✅ Պատրաստ է։ Մուտքի կոդերը կգան այստեղ։ / ✅ Готово! Теперь коды для входа будут приходить сюда.' : 'Այս համարը գրանցված չէ HuKi Joy-ում։ Սկզբում գրանցվեք հավելվածում։ / Этот номер не зарегистрирован в HuKi Joy. Сначала зарегистрируйтесь в приложении, потом вернитесь сюда.', { reply_markup: { remove_keyboard: true } });
   }
   if (text.startsWith('/start')) {
     const help = text.includes('help');
-    return say(help ? 'HuKi Club. Գրեք ձեր հարցը մեկ հաղորդագրությամբ, կպատասխանենք այստեղ։\n\nНапишите ваш вопрос одним сообщением, мы ответим здесь.' : 'HuKi Club. Սեղմեք կոճակը՝ համարը հաստատելու և մուտքի կոդեր ստանալու համար, կամ պարզապես գրեք ձեր հարցը։\n\nНажмите кнопку, чтобы подтвердить номер и получать коды входа. Или просто напишите вопрос.', { reply_markup: help ? { remove_keyboard: true } : KB });
+    return say(help ? 'HuKi Joy. Գրեք ձեր հարցը մեկ հաղորդագրությամբ, կպատասխանենք այստեղ։\n\nНапишите ваш вопрос одним сообщением, мы ответим здесь.' : 'HuKi Joy. Սեղմեք կոճակը՝ համարը հաստատելու և մուտքի կոդեր ստանալու համար, կամ պարզապես գրեք ձեր հարցը։\n\nНажмите кнопку, чтобы подтвердить номер и получать коды входа. Или просто напишите вопрос.', { reply_markup: help ? { remove_keyboard: true } : KB });
   }
   if (!S.support_chat_id) return say('Աջակցությունը դեռ միացվում է։ Գրեք ավելի ուշ։ / Поддержка пока подключается. Напишите позже.');
   const w = (await svc(env, 'svc_tg_who', { p_chat: chat })).d;
@@ -123,7 +123,7 @@ async function rpc(env, ctx, req, fn) {
     }
     if (fn === 'auth_code_send') {
       const S = await secrets(env), r = (await svc(env, 'auth_code_make', { p_phone: args.p_phone })).d; if (r.error) return J({ d: r });
-      const t = await tg(S, 'sendMessage', { chat_id: r.chat, text: `HuKi Club: ${r.code}\n\nՄուտքի կոդ։ Ոչ մեկին մի ասեք։ / Код для входа. Никому не сообщайте.` });
+      const t = await tg(S, 'sendMessage', { chat_id: r.chat, text: `HuKi Joy: ${r.code}\n\nՄուտքի կոդ։ Ոչ մեկին մի ասեք։ / Код для входа. Никому не сообщайте.` });
       return J({ d: t.ok ? { ok: true } : { error: 'send_failed' } });
     }
     const r = await callApi(env, await readToken(env, req), fn, args);
@@ -161,5 +161,6 @@ export default {
     if (p === '/tg' && req.method === 'POST') { const r = await telegram(env, req); return r instanceof Response ? r : new Response('ok'); }
     return env.ASSETS ? env.ASSETS.fetch(req) : new Response('', { status: 404 });
   },
-  async scheduled(ev, env, ctx) { const daily = new Date(ev.scheduledTime).getUTCHours() < 8 && new Date(ev.scheduledTime).getUTCHours() >= 5; const r = await svc(env, 'svc_cron', { p_daily: daily }); if (r.p) ctx.waitUntil(push(env, r.p)); }
+  async scheduled(ev, env, ctx) { const daily = new Date(ev.scheduledTime).getUTCHours() < 8 && new Date(ev.scheduledTime).getUTCHours() >= 5; const r = await svc(env, 'svc_cron', { p_daily: daily }); if (r.p) ctx.waitUntil(push(env, r.p));
+    const S = await secrets(env, true); if (S.bot_token && S.bot_title !== 'HuKi Joy') { const n = await tg(S, 'setMyName', { name: 'HuKi Joy' }); if (n.ok) await svc(env, 'svc_set_secret', { p_key: 'bot_title', p_value: 'HuKi Joy' }); } }
 };

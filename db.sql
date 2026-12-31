@@ -1,4 +1,4 @@
--- HuKi Club: база для Neon (Postgres). Создано из рабочей версии.
+-- HuKi Joy: база для Neon (Postgres). Создано из рабочей версии.
 create extension if not exists pgcrypto;
 create schema if not exists auth;
 create or replace function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('app.uid', true), '')::uuid $$;
