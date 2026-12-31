@@ -96,3 +96,6 @@ a.btn{text-decoration:none;text-align:center;box-sizing:border-box}
 .offer .btn{margin-bottom:0}
 .hpin{background:none;border:0}.hpin svg{display:block;filter:drop-shadow(0 2px 3px rgba(40,30,90,.35))}.hpin b{position:absolute;left:50%;top:100%;transform:translateX(-50%);white-space:nowrap;background:#fff;color:#2a2350;border-radius:999px;padding:2px 9px;font-size:12px;box-shadow:0 2px 6px rgba(40,30,90,.3)}
 #lqr svg,#gqr svg{max-width:100%;height:auto}
+.card.ad{display:flex;gap:12px;align-items:center;cursor:pointer;background:#fffaf2;border:2px solid #ffe2b8}
+.adimg{width:64px;height:64px;border-radius:14px;object-fit:cover;flex:none}
+.adimg.adnone{display:flex;align-items:center;justify-content:center;background:#f1eeff;font-size:28px}
