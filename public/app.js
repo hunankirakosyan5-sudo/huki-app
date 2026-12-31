@@ -13,10 +13,14 @@ var sb = { rpc: async function (fn, args) {
     res = await fetch(API_BASE + fn, { method: 'POST', headers: h, body: JSON.stringify(args || {}) }); j = await res.json();
   } catch (e) { return { data: null, error: { message: 'net' } }; }
   if (res.status === 401 && S.user) { TK.clear(); S.user = null; S.profile = null; S.myVenues = []; S.data = {}; S.lists = {}; render(); }
-  if (j.t) { TK.set(j.t); try { var dv = JSON.parse(localStorage.getItem('huki_dev') || 'null'); if (dv && S.profile && S.profile.role === 'client') localStorage.setItem('huki_dev', JSON.stringify({ d: dv.d, t: j.t })); } catch (e) {} }
+  if (j.t) TK.set(j.t);
   return j.error ? { data: null, error: { message: j.error } } : { data: j.d, error: null };
 } };
 function togglePass(b) { var i = document.getElementById('f_pass'); if (!i) return; var show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? '🙈' : '👁'; }
+// «Сохранить вход»: снята галочка — после закрытия браузера вход и номер забываются
+function keepOn() { try { return localStorage.getItem('huki_keep') !== '0'; } catch (e) { return true; } }
+function savedPhone() { try { return localStorage.getItem('huki_phone') || ''; } catch (e) { return ''; } }
+function rememberPhone() { try { if (keepOn() && S.profile) localStorage.setItem('huki_phone', S.profile.phone || ''); else localStorage.removeItem('huki_phone'); } catch (e) {} }
 function setKeep() { var c = document.getElementById('f_keep'); try { localStorage.setItem('huki_keep', c && !c.checked ? '0' : '1'); } catch (e) {} }
 
 var S = { lang: 'ru', user: null, profile: null, myVenues: [], tab: 'home', authMode: 'login', regRole: 'client',
@@ -79,7 +83,7 @@ async function enter(r, phone) {
   if (r.error) { toast(r.error.message === 'too_many' ? t('code_err_too_many') : r.error.message === 'net' ? t('no_net') : t('failed'), true); return false; }
   if (!r.data || !r.data.token) return false;
   TK.set(r.data.token); S.user = { id: 'me' }; S.data = {}; S.lists = {}; S.venueId = null; await loadProfile();
-  if (S.profile && S.profile.role === 'client' && phone) { try { localStorage.setItem('huki_dev', JSON.stringify({ d: normPhone(phone), t: r.data.token })); } catch (e) {} }
+  rememberPhone();
   S.loginKind = null; render(); syncPush(); return true;
 }
 async function doLogin() {
@@ -90,22 +94,22 @@ async function doLogin() {
     if (k.error) return toast(errText(k.error), true);
     if (!k.data) return toast(t('no_such_phone'), true);
     if (k.data === 'staff') { S.loginKind = 'staff'; S.loginPhone = ph; return render(); }
-    try { var c = JSON.parse(localStorage.getItem('huki_dev') || 'null'); if (c && c.d === normPhone(ph)) { TK.set(c.t); S.user = { id: 'me' }; await loadProfile(); if (S.profile) return render(); TK.clear(); S.user = null; } } catch (e) {}
-    S.loginKind = 'code'; S.loginPhone = ph; S.codeSent = false; S.noTg = false; return render();
+    S.loginKind = 'client'; S.loginPhone = ph; S.codeSent = false; S.noTg = false; return render();
   }
   setKeep(); var r = await sb.rpc('auth_password', { p_phone: ph, p_password: pe.value });
   if (r.data && r.data.error) return toast(t(r.data.error === 'too_many' ? 'pin_err_pin_locked' : 'bad_login'), true);
   await enter(r, ph);
 }
 async function doRegister() {
-  var ph = val('f_phone'), nm = val('f_name'), isOwner = S.regRole === 'owner', pw = isOwner ? document.getElementById('f_pass').value : '';
+  var ph = val('f_phone'), nm = val('f_name'), isOwner = S.regRole === 'owner', pw = document.getElementById('f_pass').value;
   if (!nm) return toast(t('name'), true);
   if (normPhone(ph).length < 8) return toast(t('bad_phone'), true);
   if (isOwner && pw.length < 8) return toast(t('weak_password'), true);
+  if (!isOwner && (pw.length < 6 || pw.trim().toLowerCase() === nm.toLowerCase())) return toast(t('weak_client'), true);
   if (S.regBusy) return; S.regBusy = true;
-  if (isOwner) setKeep(); else try { localStorage.setItem('huki_keep', '1'); } catch (e) {}
+  setKeep();
   var a = { p_phone: ph, p_name: nm, p_role: isOwner ? 'venue_staff' : 'client', p_lang: S.lang };
-  if (isOwner) a.p_password = pw; else { if (getRef()) a.p_ref = getRef(); if (val('f_addr0')) a.p_address = val('f_addr0'); }
+  a.p_password = pw; if (!isOwner) { if (getRef()) a.p_ref = getRef(); if (val('f_addr0')) a.p_address = val('f_addr0'); }
   var r = await sb.rpc('auth_register', a); S.regBusy = false;
   if (r.data && r.data.error === 'exists' && !isOwner) { S.authMode = 'login'; toast(t('exists')); render(); document.getElementById('f_phone').value = ph; return doLogin(); }
   if (r.data && r.data.error) return toast(t(r.data.error), true);
@@ -128,7 +132,7 @@ async function verifyCode() {
   var c = val('f_code'); if (c.length < 6) return toast(t('code_err_bad_code'), true);
   var r = await sb.rpc('auth_code_verify', { p_phone: S.loginPhone, p_code: c });
   if (r.data && r.data.error) return toast(codeErr(r.data.error), true);
-  await enter(r, S.loginPhone);
+  if (await enter(r, S.loginPhone)) { go('prof'); toast(t('pw_set_new')); }
 }
 // ---------- семья: много телефонов, один счёт ----------
 var LINK = (function () { try { var c = new URLSearchParams(location.search).get('l'); if (c) history.replaceState(null, '', location.pathname); return c || ''; } catch (e) { return ''; } })();
@@ -141,7 +145,7 @@ async function useLink() {
 async function enterLink(c) {
   try { localStorage.setItem('huki_keep', '1'); } catch (e) {}
   var r = await sb.rpc('auth_link', { p_code: c }); if (r.data && r.data.error) return toast(t('link_old'), true);
-  if (await enter(r)) { try { localStorage.setItem('huki_dev', JSON.stringify({ d: normPhone(S.profile.phone), t: TK.get() })); } catch (e) {} toast(t('fam_in', { n: S.profile.display_name || '' })); }
+  if (await enter(r)) { toast(t('fam_in', { n: S.profile.display_name || '' })); }
 }
 function linkBox(url, hint) {
   S.linkUrl = url; closeModal();
@@ -154,7 +158,7 @@ async function sendLink() { try { if (navigator.share) return await navigator.sh
 async function dropPhones() {
   if (!S.dropArmed) { S.dropArmed = true; toast(t('fam_drop_sure')); return render(); }
   S.dropArmed = false; var r = await sb.rpc('drop_phones'); if (r.error || !r.data.token) return toast(t('failed'), true);
-  TK.set(r.data.token); try { localStorage.setItem('huki_dev', JSON.stringify({ d: normPhone(S.profile.phone), t: r.data.token })); } catch (e) {} syncPush(); toast(t('fam_dropped')); render();
+  TK.set(r.data.token); syncPush(); toast(t('fam_dropped')); render();
 }
 function famCard() {
   return '<div class="card"><h3>👨‍👩‍👧 ' + t('fam_title') + '</h3><p class="mute">' + t('fam_hint') + '</p><button class="btn" onclick="famLink()">➕ ' + t('fam_btn') + '</button><button class="btn sm alt" onclick="dropPhones()">' + t(S.dropArmed ? 'fam_drop_yes' : 'fam_drop') + '</button></div>';
@@ -170,7 +174,7 @@ function fixPhone() { modal('<h3>' + t('ph_fix') + '</h3><label>' + t('phone') +
 async function savePhone() {
   var n = val('nph'); if (normPhone(n).length < 8) return toast(t('bad_phone'), true);
   var r = await sb.rpc('change_phone', { p_phone: n }); if (r.error) return toast(errText(r.error), true);
-  S.profile.phone = r.data; try { localStorage.setItem('huki_dev', JSON.stringify({ d: normPhone(r.data), t: TK.get() })); } catch (e) {}
+  S.profile.phone = r.data; rememberPhone();
   closeModal(); toast(t('saved')); render();
 }
 async function confirmPhone() {
@@ -240,11 +244,12 @@ function authScreen() {
     '<button class="' + (own ? 'on' : '') + '" onclick="S.regRole=\'owner\';render()">' + t('iam_owner') + '</button></div>' +
     '<label>' + t('name') + '</label><input id="f_name" autocomplete="name">';
   if (reg && !own) h += '<label>' + t('address') + ' (' + t('optional') + ')</label><textarea id="f_addr0" rows="2" maxlength="300" placeholder="' + t('address_hint') + '"></textarea>';
-  h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username" value="' + esc(!reg && S.loginKind === 'staff' ? S.loginPhone || '' : '') + '">';
-  if (reg ? own : S.loginKind === 'staff') h += '<label>' + t('password') + '</label><div style="position:relative"><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '" style="padding-right:48px"><button type="button" onclick="togglePass(this)" aria-label="show/hide" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:22px;cursor:pointer;width:auto;padding:6px 10px;box-shadow:none">👁</button></div>'
-    + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="f_keep" type="checkbox" checked style="width:auto"> ' + t('remember_me') + '</label>';
-  h += '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : (S.loginKind === 'staff' ? t('login') : t('next'))) + '</button>';
+  h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username" value="' + esc(reg ? '' : S.loginKind ? S.loginPhone || '' : savedPhone()) + '">';
+  if (reg || S.loginKind === 'staff' || S.loginKind === 'client') h += '<label>' + t(reg && !own ? 'pw_new' : 'password') + '</label><div style="position:relative"><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t(own ? 'pass_hint' : 'pw_ph') : '') + '" style="padding-right:48px"><button type="button" onclick="togglePass(this)" aria-label="show/hide" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:22px;cursor:pointer;width:auto;padding:6px 10px;box-shadow:none">👁</button></div>'
+    + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="f_keep" type="checkbox" checked style="width:auto"> ' + t('remember_me') + '</label>' + (reg && !own ? '<p class="mute">' + t('pw_why') + '</p>' : '');
+  h += '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : (S.loginKind ? t('login') : t('next'))) + '</button>';
   if (reg && !own) h += '<p class="mute center">' + t('client_hint') + '</p>';
+  if (!reg && S.loginKind === 'client') h += '<p class="center"><a href="#" onclick="S.codeSent=false;S.noTg=false;S.loginKind=\'code\';render();return false" style="color:var(--violet);font-weight:800">' + t('forgot_pass') + '</a></p>';
   if (!reg && S.loginKind === 'staff') h += '<p class="center"><a href="#" onclick="S.loginKind=\'reset\';render();return false" style="color:var(--violet);font-weight:800">' + t('forgot_pass') + '</a></p>';
   h += '<p class="center"><a href="#" onclick="S.loginKind=null;S.authMode=\'' + (reg ? 'login' : 'register') + '\';render();return false" style="color:var(--violet);font-weight:800">' +
     (reg ? t('have_acc') : t('no_acc')) + '</a></p></div>';
@@ -283,7 +288,7 @@ function notifText(n) {
   if (k === 'first_bonus') return t('n_first_bonus', { n: fmt(d.points) });
   if (k === 'points_gift') return t('n_points_gift', { from: d.from || '', n: fmt(d.points) });
   if (k === 'referral_bonus') return t('n_referral_bonus', { n: fmt(d.points) });
-  return t('n_' + k, { venue: d.venue, amount: fmt(d.amount), title: d.title });
+  return t('n_' + k, { venue: d.venue, amount: fmt(d.amount), title: d.title, address: d.address });
 }
 async function loadNotifs() {
   if (!S.user || document.hidden) return;
@@ -577,8 +582,8 @@ function drawSetMap() {
   var has = v.lat != null && v.lng != null; setPin = has ? { lat: v.lat, lng: v.lng } : null;
   setMap = L.map(el).setView(has ? [v.lat, v.lng] : [40.18, 44.51], has ? 16 : 12);
   L.tileLayer(TILES, { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(setMap);
-  var mk = has ? L.marker([v.lat, v.lng], { draggable: true }).addTo(setMap) : null;
-  function put(lat, lng) { setPin = { lat: lat, lng: lng }; if (!mk) { mk = L.marker([lat, lng], { draggable: true }).addTo(setMap); mk.on('dragend', function () { var p = mk.getLatLng(); setPin = { lat: p.lat, lng: p.lng }; }); } else mk.setLatLng([lat, lng]); }
+  var mk = has ? L.marker([v.lat, v.lng], { draggable: true, autoPan: true, icon: pinIcon(2, '') }).addTo(setMap) : null;
+  function put(lat, lng) { setPin = { lat: lat, lng: lng }; if (!mk) { mk = L.marker([lat, lng], { draggable: true, autoPan: true, icon: pinIcon(2, '') }).addTo(setMap); mk.on('dragend', function () { var p = mk.getLatLng(); setPin = { lat: p.lat, lng: p.lng }; }); } else mk.setLatLng([lat, lng]); }
   if (mk) mk.on('dragend', function () { var p = mk.getLatLng(); setPin = { lat: p.lat, lng: p.lng }; });
   setMap.on('click', function (e) { put(e.latlng.lat, e.latlng.lng); });
   window._setPut = function (lat, lng) { put(lat, lng); setMap.setView([lat, lng], 17); };
@@ -604,8 +609,8 @@ function parseMapLink(x) { var m = x.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || x.ma
 function useMapLink() { var p = parseMapLink(val('s_glink')); if (!p) return toast(t('map_link_bad'), true); window._setPut(p.lat, p.lng); }
 async function saveLoc() {
   if (!setPin) return toast(t('biz_map_hint'), true);
-  var r = await sb.rpc('set_venue_location', { p_venue: curVenue().id, p_lat: setPin.lat, p_lng: setPin.lng }); if (r.error) return toast(errText(r.error), true);
-  curVenue().lat = setPin.lat; curVenue().lng = setPin.lng; toast(t('saved'));
+  var r = await sb.rpc('set_venue_place', { p_venue: curVenue().id, p_address: val('v_addr'), p_lat: setPin.lat, p_lng: setPin.lng }); if (r.error) return toast(errText(r.error), true);
+  curVenue().address = val('v_addr') || curVenue().address; curVenue().lat = setPin.lat; curVenue().lng = setPin.lng; toast(t('saved'));
 }
 async function saveProfile(photo) {
   var v = curVenue(), r = await sb.rpc('set_venue_profile', { p_venue: v.id, p_description: val('s_desc'), p_photo: photo === undefined ? (v.photo_url || '') : photo });
@@ -840,11 +845,10 @@ async function csv(kind) {
 function venueSettings() {
   var v = curVenue(), h = venueHeader() + '<h2>' + t('settings') + '</h2>';
   h += '<div class="card center"><h3>' + t('sticker_title') + '</h3><div id="stk"></div><p class="mute">' + t('sticker_hint') + '</p><button class="btn" onclick="printSticker()">🖨 ' + t('sticker_print') + '</button></div>';
+  h += '<div class="card"><h3>📍 ' + t('biz_map') + '</h3><p class="mute">' + t('biz_move_hint') + '</p><label>' + t('v_addr') + '</label><input id="v_addr" maxlength="200" value="' + esc(v.address || '') + '"><button class="btn sm mint" type="button" onclick="findAddr(true)">🔎 ' + t('ga_btn') + '</button><p id="ga_msg" class="mute"></p><div id="setmap" class="map" style="height:360px"></div><button class="btn sm alt" onclick="hereVenue()">📍 ' + t('biz_here') + '</button><details class="more"><summary>' + t('biz_link') + '</summary><input id="s_glink" placeholder="https://..."><button class="btn sm alt" onclick="useMapLink()">' + t('biz_link_use') + '</button></details><button class="btn" onclick="saveLoc()">' + t('biz_save_loc') + '</button></div>';
   h += '<div class="card"><h3>' + t('biz_profile') + '</h3><p class="mute">' + t('biz_profile_hint') + '</p>' + (v.photo_url ? '<img class="vph" src="' + esc(v.photo_url) + '" alt="">' : '') +
     '<label class="btn sm alt" style="display:inline-block;cursor:pointer;margin:6px 0">' + t('biz_photo') + '<input type="file" accept="image/*" style="display:none" onchange="uploadVenuePhoto(this)"></label>' +
-    '<label>' + t('biz_desc') + '</label><textarea id="s_desc" rows="3" maxlength="600">' + esc(v.description || '') + '</textarea><button class="btn sm" onclick="saveProfile()">' + t('save') + '</button></div>' +
-    '<div class="card"><h3>' + t('biz_map') + '</h3><p class="mute">' + t('biz_map_hint') + '</p><div id="setmap" class="map"></div><button class="btn sm alt" onclick="hereVenue()">📍 ' + t('biz_here') + '</button>' +
-    '<label>' + t('biz_link') + '</label><input id="s_glink" placeholder="https://..."><button class="btn sm alt" onclick="useMapLink()">' + t('biz_link_use') + '</button><button class="btn" onclick="saveLoc()">' + t('biz_save_loc') + '</button></div>';
+    '<label>' + t('biz_desc') + '</label><textarea id="s_desc" rows="3" maxlength="600">' + esc(v.description || '') + '</textarea><button class="btn sm" onclick="saveProfile()">' + t('save') + '</button></div>';
   h += '<div class="card"><h3>' + t('pause') + '</h3><p class="mute">' + t('pause_hint') + '</p><div class="seg"><button class="' + (!v.paused ? 'on' : '') + '" onclick="setPaused(false)">▶ ' + t('resume') + '</button><button class="' + (v.paused ? 'on' : '') + '" onclick="setPaused(true)">⏸ ' + t('pause') + '</button></div></div>';
   h += '<div class="card"><h3>' + t('return_days') + '</h3><p class="mute">' + t('return_hint') + '</p><input id="s_days" type="number" min="1" max="60" value="' + v.return_days + '"><button class="btn sm" onclick="saveDays()">' + t('save') + '</button></div>';
   h += '<div class="card"><h3>' + t('offer_label') + '</h3><p class="mute">' + t('offer_hint') + '</p><textarea id="s_offer" rows="2" maxlength="200">' + esc(v.offer || '') + '</textarea><button class="btn sm" onclick="saveOffer()">' + t('save') + '</button></div>';
@@ -1099,12 +1103,19 @@ async function saveHelp() {
   for (var k in m) { var r = await sb.rpc('set_setting', { p_key: k, p_value: m[k] }); if (r.error) return toast(errText(r.error), true); }
   S.help = null; await loadHelp(); toast(t('saved')); render();
 }
+function passCard() {
+  return '<div class="card"><h3>🔑 ' + t('pw_mine') + '</h3><p class="mute">' + t('pw_mine_h') + '</p><div style="position:relative"><input id="cp_pass" type="password" autocomplete="new-password" placeholder="' + t('pw_ph') + '" style="padding-right:48px"><button type="button" onclick="toggleCp(this)" aria-label="show/hide" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:22px;cursor:pointer;width:auto;padding:6px 10px;box-shadow:none">👁</button></div><button class="btn sm" onclick="saveMyPass()">' + t('save') + '</button></div>';
+}
+async function saveMyPass() {
+  var r = await sb.rpc('set_my_password', { p_password: document.getElementById('cp_pass').value }); if (r.error || r.data !== 'ok') return toast(t(r.error ? 'failed' : 'weak_client'), true);
+  document.getElementById('cp_pass').value = ''; toast(t('pw_saved'));
+}
 function askLogout() { modal('<h3>' + t('lo_q') + '</h3><p>' + t('lo_h') + '</p><button class="btn alt" onclick="closeModal();logout()">' + t('logout') + '</button><button class="btn" onclick="closeModal()">' + t('lo_stay') + '</button>'); }
 function tgCard() { var p = S.profile || {}; return p.tg ? '<div class="card"><p class="mute">✈️ ' + t('tg_linked') + '</p></div>' : ''; }
 function profScreen() {
   var p = S.profile;
   return header() + '<h2>' + t('profile') + '</h2>' + phoneCard() + '<div class="card"><label>' + t('address') + '</label><textarea id="p_addr" rows="3" maxlength="300" placeholder="' + t('address_hint') + '">' + esc(p.address || '') + '</textarea>' +
-    '<p class="mute">' + t('address_note') + '</p><button class="btn" onclick="saveAddress()">' + t('save') + '</button></div>' + famCard() + tgCard() + '<button class="btn sm alt" onclick="askLogout()">' + t('logout') + '</button>' + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
+    '<p class="mute">' + t('address_note') + '</p><button class="btn" onclick="saveAddress()">' + t('save') + '</button></div>' + famCard() + passCard() + tgCard() + '<button class="btn sm alt" onclick="askLogout()">' + t('logout') + '</button>' + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
 }
 async function saveAddress() { var a = val('p_addr'); var r = await sb.rpc('set_my_address', { p_address: a }); if (r.error) return toast(errText(r.error), true); S.profile.address = a || null; toast(t('saved')); }
 async function applyTerms(id) { var r = await sb.rpc('apply_proposed_terms', { p_venue: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
@@ -1127,7 +1138,7 @@ async function render() {
     }
   } else {
     if (!S.data.bal) { app.innerHTML = topbar() + '<p class="center mute">' + t('loading') + '</p>'; await loadClient(); }
-    if (S.profile.role === 'client') await checkSticker();
+    if (!S.profile) return; if (S.profile.role === 'client') await checkSticker();
     if (tab === 'shops') await need('shops'); if (tab === 'gifts') { await need('gs'); await need('gb'); } if (S.tab !== tab || !S.user) return;
     html = tab === 'shops' ? clientShops() : tab === 'gifts' ? clientGifts() : tab === 'hist' ? clientHist() : tab === 'qr' ? clientQR() : clientHome();
     if (S.profile.role === 'client' && !S.myVenues.length) html += '<p class="note"><a href="#" style="color:var(--violet)" onclick="S.tab=\'reg\';render();return false">' + t('reg_venue') + '</a></p>';
@@ -1179,7 +1190,7 @@ async function loadAsks() {
   if (!S.user || S.askBusy) return; S.askBusy = true; var r = await sb.rpc('my_asks'); S.askBusy = false; if (r.error || !S.user || !S.data) return;
   var was = JSON.stringify(S.data.asks || []); if (JSON.stringify(r.data) === was) return; S.data.asks = r.data;
   if (r.data.some(function (a) { return a.status === 'pending'; })) S.waitAsk = 0;
-  if (S.tab === 'home' && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) await render(); askModal();
+  if (S.tab === 'home' && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) await render(); if (S.profile) askModal();
 }
 async function pickAsk(c) { S.profile.last_choice = c; sb.rpc('set_choice', { p_choice: c }); var o = document.getElementById('askbox'); if (S.tab === 'home') await render(); if (o) askModal(); }
 async function answerAsk(id, yes) {
@@ -1196,8 +1207,8 @@ function drawSticker() {
 // баннер для печати (А4): армянский и русский вместе. Один QR: новый человек попадает на регистрацию, зарегистрированный сразу отмечается у кассы, сумму пишет продавец
 function posterHtml(v) {
   var q = qrcode(0, 'Q'); q.addData(appBase() + (v ? '?s=' + encodeURIComponent(v.public_code) : '?j=1')); q.make();
-  var steps = v ? [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում՝ անուն և հեռախոս', 'Зарегистрируйтесь за минуту: имя и телефон'], ['Վաճառողը կգրի գումարը, դուք կհաստատեք', 'Продавец напишет сумму, вы подтвердите']]
-    : [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում՝ անուն և հեռախոս', 'Зарегистрируйтесь за минуту: имя и телефон'], ['Գնեք գործընկերների մոտ և ցույց տվեք ձեր QR-ը', 'Покупайте у наших партнёров и показывайте свой QR']];
+  var steps = v ? [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում', 'Зарегистрируйтесь за минуту'], ['Վաճառողը կգրի գումարը, դուք կհաստատեք', 'Продавец напишет сумму, вы подтвердите']]
+    : [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում', 'Зарегистрируйтесь за минуту'], ['Գնեք գործընկերների մոտ և ցույց տվեք ձեր QR-ը', 'Покупайте у наших партнёров и показывайте свой QR']];
   var gift = '<svg class="gift" viewBox="0 0 120 120"><g fill="none" stroke="#ffc233" stroke-width="8"><ellipse cx="45" cy="25" rx="15" ry="13"/><ellipse cx="75" cy="25" rx="15" ry="13"/></g><rect x="12" y="38" width="96" height="24" rx="7" fill="#fff"/><rect x="19" y="58" width="82" height="54" rx="7" fill="#fff"/><rect x="51" y="38" width="18" height="74" fill="#ffc233"/></svg>';
   return '<!doctype html><html lang="hy"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HuKi Joy</title><style>@page{size:A4;margin:0}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font-family:"Segoe UI","Noto Sans","Noto Sans Armenian",Roboto,"DejaVu Sans",Arial,sans-serif}' +
     '.p{position:relative;width:210mm;height:296.9mm;overflow:hidden;background:linear-gradient(160deg,#5b4bf5 0%,#a45ce0 48%,#ff6fa5 100%);color:#fff;text-align:center;padding:14mm 14mm 0}.o{position:absolute;border-radius:50%;background:rgba(255,255,255,.13)}.in{position:relative}' +
