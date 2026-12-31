@@ -2378,3 +2378,61 @@ delete from api_fns where name in ('claim_purchase','decide_claim','create_purch
 insert into api_fns(name, lvl) values ('auth_link','anon'),('venue_checkin','user'),('offer_purchase','user'),('cancel_offer','user'),('answer_offer','user'),('my_asks','user'),('venue_queue','user'),('link_make','user'),('owner_link','user'),('drop_phones','user'),('change_phone','user'),('tg_code','user'),('owner_confirm_phone','user'),('set_map_level','user'),('owner_pins','user'),('svc_tg_start','svc'),('svc_tg_contact','svc');
 revoke all on links, tg_start from public;
 revoke execute on all functions in schema public from public;
+
+-- ===== v109: свой пароль у клиента, заведение само поправляет место =====
+create or replace function _pass_bad(p_pass text, p_name text, p_digits text) returns boolean language sql immutable set search_path to 'public' as $$
+  select length(coalesce(p_pass,'')) < 6 or octet_length(p_pass) > 72 or lower(trim(p_pass)) = lower(trim(coalesce(p_name,''))) or p_pass ~ '^(.)\1+$' or lower(p_pass) in ('123456','1234567','12345678','123456789','654321','qwerty','password','111222','123123')
+    or (length(regexp_replace(p_pass,'\D','','g')) >= 6 and p_pass ~ '^[\d\s+]+$' and position(right(regexp_replace(p_pass,'\D','','g'),8) in p_digits) > 0) $$;
+create or replace function auth_register(p_phone text, p_name text, p_role text, p_lang text, p_password text default null, p_ref text default null, p_address text default null) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare d text := _norm(p_phone); rl text := case when p_role = 'venue_staff' then 'venue_staff' else 'client' end; u uuid := gen_random_uuid(); inv uuid;
+begin
+  if length(d) < 8 or length(d) > 15 then return jsonb_build_object('error','bad_phone'); end if;
+  if length(trim(coalesce(p_name,''))) = 0 then return jsonb_build_object('error','name'); end if;
+  if rl <> 'client' and (length(coalesce(p_password,'')) < 8 or octet_length(p_password) > 72) then return jsonb_build_object('error','weak_password'); end if;
+  if exists (select 1 from profiles where digits = d) then return jsonb_build_object('error','exists'); end if;
+  if rl = 'client' and _pass_bad(p_password, p_name, d) then return jsonb_build_object('error','weak_client'); end if;
+  begin
+    insert into profiles(id, phone, role, language, display_name, address, consent_at)
+      values (u, '+' || d, rl, case when p_lang in ('hy','ru','en') then p_lang else 'hy' end, left(trim(p_name), 80), nullif(left(trim(coalesce(p_address,'')), 300), ''), now());
+  exception when unique_violation then return jsonb_build_object('error','exists'); end;
+  insert into auth_users(id, pass_hash) values (u, crypt(p_password, gen_salt('bf', 8)));
+  if rl = 'client' then
+    select id into inv from profiles where qr_code = upper(trim(coalesce(p_ref,''))) and role = 'client';
+    if inv is not null and inv <> u then insert into referrals(inviter_id, invitee_id) values (inv, u) on conflict (invitee_id) do nothing; end if;
+  end if;
+  return _sess(u);
+end $$;
+create or replace function auth_password(p_phone text, p_password text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare a auth_users;
+begin
+  select x.* into a from auth_users x join profiles p on p.id = x.id where p.digits = _norm(p_phone) for update of x;
+  if not found or a.pass_hash is null then return jsonb_build_object('error','bad_login'); end if;
+  if a.locked_until > now() then return jsonb_build_object('error','too_many'); end if;
+  if a.pass_hash = crypt(coalesce(p_password,''), a.pass_hash) then
+    if a.fails > 0 then update auth_users set fails = 0, locked_until = null where id = a.id; end if;
+    return _sess(a.id);
+  end if;
+  update auth_users set fails = case when fails + 1 >= 8 then 0 else fails + 1 end, locked_until = case when fails + 1 >= 8 then now() + interval '15 minutes' end where id = a.id;
+  return jsonb_build_object('error','bad_login');
+end $$;
+-- новый пароль клиента: телефоны семьи остаются в счёте
+create or replace function set_my_password(p_password text) returns text language plpgsql security definer set search_path to 'public' as $$
+declare p profiles;
+begin
+  select * into p from profiles where id = auth.uid() and role = 'client'; if not found then raise exception 'clients only'; end if;
+  if _pass_bad(p_password, p.display_name, p.digits) then return 'weak_client'; end if;
+  update auth_users set pass_hash = crypt(p_password, gen_salt('bf', 8)), fails = 0, locked_until = null where id = p.id; return 'ok';
+end $$;
+-- заведение само исправляет адрес и метку; владелец сети узнаёт
+create or replace function set_venue_place(p_venue uuid, p_address text, p_lat double precision, p_lng double precision) returns void language plpgsql security definer set search_path to 'public' as $$
+declare o venues; a text := nullif(left(trim(coalesce(p_address,'')), 200), '');
+begin
+  if not is_manager_of(p_venue) then raise exception 'not staff of this venue'; end if;
+  select * into o from venues where id = p_venue for update;
+  perform set_venue_location(p_venue, p_lat, p_lng);
+  update venues set address = coalesce(a, address) where id = p_venue;
+  if o.status = 'active' and (o.address is distinct from coalesce(a, o.address) or o.lat is distinct from p_lat or o.lng is distinct from p_lng) then
+    perform notify_owners('venue_moved', jsonb_build_object('venue', o.name, 'address', coalesce(a, o.address, ''))); end if;
+end $$;
+insert into api_fns(name, lvl) values ('set_my_password','user'),('set_venue_place','user');
+revoke execute on function _pass_bad(text,text,text), auth_register(text,text,text,text,text,text,text), auth_password(text,text), set_my_password(text), set_venue_place(uuid,text,double precision,double precision) from public;
