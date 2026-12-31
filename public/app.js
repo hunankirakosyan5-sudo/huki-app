@@ -1,4 +1,4 @@
-// HuKi Club: клиентское приложение (вход, клиент, заведение, владелец сети)
+// HuKi Joy: клиентское приложение (вход, клиент, заведение, владелец сети)
 // пропуск входа хранится на телефоне; пароль и PIN не хранятся нигде
 var TK = {
   get: function () { try { return localStorage.getItem('huki_tk') || sessionStorage.getItem('huki_tk') || ''; } catch (e) { return TK.m || ''; } },
@@ -20,7 +20,7 @@ function setKeep() { var c = document.getElementById('f_keep'); try { localStora
 
 var S = { lang: 'ru', user: null, profile: null, myVenues: [], tab: 'home', authMode: 'login', regRole: 'client',
   data: {}, lists: {}, scan: null, venueId: null, lastPurchase: null, qrArmed: false };
-try { S.lang = localStorage.getItem('huki_lang') || (navigator.language || '').slice(0, 2) === 'hy' ? 'hy' : 'ru'; var sl = localStorage.getItem('huki_lang'); if (sl) S.lang = sl; } catch (e) {}
+try { S.lang = localStorage.getItem('huki_lang') || (navigator.language || '').slice(0, 2) !== 'ru' ? 'hy' : 'ru'; var sl = localStorage.getItem('huki_lang'); if (sl) S.lang = sl; } catch (e) {}
 
 var app = document.getElementById('app');
 function t(k, p) { var s = (I18N[S.lang] && I18N[S.lang][k]); if (s === undefined) s = I18N.ru[k]; if (s === undefined) return k;
@@ -50,14 +50,15 @@ function confetti() {
 }
 function setLang(l) { S.lang = l; try { localStorage.setItem('huki_lang', l); } catch (e) {} if (S.user) sb.rpc('set_language', { p_lang: l }); render(); }
 var deferredInstall = null, notifUnread = 0, notifList = [];
-window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; if (S.user) render(); });
+window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; if (S.user) return render(); var b = document.getElementById('inst'); if (b) b.innerHTML = instBtn(); });
 async function installApp() { if (!deferredInstall) return; deferredInstall.prompt(); try { await deferredInstall.userChoice; } catch (e) {} deferredInstall = null; render(); }
+function instBtn() { return '<button class="btn sm mint" onclick="installApp()">📲 ' + t('install') + '</button>'; }
 function topbar() {
   var bell = S.user ? '<button class="bell" onclick="go(\'notif\')">🔔' + (notifUnread ? '<i>' + notifUnread + '</i>' : '') + '</button> ' : '';
-  return '<div class="top"><div class="logo" onclick="goHome()" style="cursor:pointer">HuKi Club</div><div class="lang">' + bell +
+  return '<div class="top"><div class="logo" onclick="goHome()" style="cursor:pointer">HuKi Joy</div><div class="lang">' + bell +
     '<button class="bell" onclick="go(\'help\')">❓</button> <button class="' + (S.lang === 'ru' ? 'on' : '') + '" onclick="setLang(\'ru\')">RU</button> ' +
     '<button class="' + (S.lang === 'hy' ? 'on' : '') + '" onclick="setLang(\'hy\')">ՀԱՅ</button></div></div>' +
-    (deferredInstall && S.user ? '<button class="btn sm mint" onclick="installApp()">📲 ' + t('install') + '</button>' : '');
+    '<div id="inst">' + (deferredInstall ? instBtn() : '') + '</div>';
 }
 
 // ---------- запуск и вход ----------
@@ -867,7 +868,7 @@ async function saveTerms(id) {
   toast(t('saved')); await loadOwner(); render();
 }
 function ownerVenues() {
-  var h = header() + '<h2>' + t('venues') + '</h2><div class="card"><h3>' + t('owner_map') + '</h3><div id="shopmap" class="map"></div><p class="mute">' + t(S.pins && !S.pins.length ? 'owner_map_empty' : 'owner_map_tap') + '</p></div>' +
+  var h = header() + '<h2>' + t('venues') + '</h2><div class="card"><h3>' + t('poster_title') + '</h3><p class="mute">' + t('poster_hint') + '</p><button class="btn" onclick="ownerPoster()">🖨 ' + t('poster_common') + '</button></div><div class="card"><h3>' + t('owner_map') + '</h3><div id="shopmap" class="map"></div><p class="mute">' + t(S.pins && !S.pins.length ? 'owner_map_empty' : 'owner_map_tap') + '</p></div>' +
     searchBox('ov', [['', t('all_st')], ['pending', t('st_pending')], ['active', t('st_active')], ['hidden', t('st_hidden')]]);
   li('ov').items.forEach(function (v) {
     var db = v, un = 0, invd = 0; (v.invoices || []).forEach(function (i) { invd += i.amount; }); un = v.unpaid + invd;
@@ -876,7 +877,7 @@ function ownerVenues() {
       (termsDiffer(v) ? '<div class="row"><span>' + t('proposed') + ': <b>' + (v.proposed_pct != null ? v.proposed_pct + '%' : '—') + '</b>, ' + t('return_days') + ': <b>' + (v.proposed_return_days || '—') + '</b></span><button class="btn sm mint" onclick="applyTerms(\'' + v.id + '\')">' + t('apply_terms') + '</button></div>' : '') + (v.offer ? '<div class="mute">' + esc(v.offer) + '</div>' : '') +
       pctBox(v) +
       '<div class="row"><span>' + t('unpaid_sum') + '</span><b>' + fmt(un) + ' ֏</b></div>' +
-      (v.status !== 'active' ? '<button class="btn sm" onclick="setVenue(\'' + v.id + '\',\'active\')">' + t('approve') + '</button>' : '<button class="btn sm alt" onclick="setVenue(\'' + v.id + '\',\'hidden\')">' + t('hide') + '</button>') +
+      (v.status !== 'active' ? '<button class="btn sm" onclick="setVenue(\'' + v.id + '\',\'active\')">' + t('approve') + '</button>' : '<button class="btn sm alt" onclick="setVenue(\'' + v.id + '\',\'hidden\')">' + t('hide') + '</button><button class="btn sm" onclick="ownerPoster(\'' + v.id + '\')">🖨 ' + t('poster_btn') + '</button>') +
       (db.credit > 0 ? '<div class="row"><span>' + t('d_credit') + ': <b>' + fmt(db.credit) + ' ֏</b></span>' + (un > 0 ? '' : '<button class="btn sm alt" onclick="settleCredits(\'' + v.id + '\')">' + t('d_settled') + '</button>') + '</div>' : '') +
       (un > invd ? '<button class="btn sm mint" onclick="makeInvoice(\'' + v.id + '\')">' + t('make_invoice') + '</button>' : '') + (un > 0 ? '<button class="btn sm alt" onclick="markPaid(\'' + v.id + '\')">' + t('mark_paid') + '</button>' : '') +
       (v.invoices || []).map(function (i) { return '<div class="row"><span>' + t('invoices') + ' ' + dt(i.created_at) + ': <b>' + fmt(i.amount) + ' ֏</b> (' + i.purchases_count + ')</span><button class="btn sm" onclick="payInvoice(\'' + i.id + '\')">' + t('pay_invoice') + '</button></div>'; }).join('') + '</div>';
@@ -1060,10 +1061,11 @@ async function render() {
 
 // ---------- значок с QR, подтверждение покупки, поделиться, друг ----------
 (function () { try { var q = new URLSearchParams(location.search), s0 = q.get('s'), r0 = q.get('r');
+  if (s0 || r0 || q.get('j')) S.authMode = 'register';
   if (s0) localStorage.setItem('huki_sticker', s0.toUpperCase().slice(0, 20));
   if (r0) localStorage.setItem('huki_ref', r0.toUpperCase().slice(0, 20));
-  if (s0 || r0) history.replaceState(null, '', location.pathname); } catch (e) {} })();
-function appBase() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
+  if (s0 || r0 || q.get('j')) history.replaceState(null, '', location.pathname); } catch (e) {} })();
+function appBase() { if (/workers\.dev$/.test(location.hostname)) return 'https://hukijoy.com/'; return location.origin + location.pathname.replace(/index\.html$/, ''); }
 function getRef() { try { return localStorage.getItem('huki_ref') || ''; } catch (e) { return ''; } }
 async function checkSticker() {
   var c = ''; try { c = localStorage.getItem('huki_sticker') || ''; } catch (e) {}
@@ -1102,12 +1104,29 @@ function drawSticker() {
   var el = document.getElementById('stk'), v = curVenue(); if (!el || !window.qrcode || !v || !v.public_code) return;
   var q = qrcode(0, 'M'); q.addData(appBase() + '?s=' + encodeURIComponent(v.public_code)); q.make(); el.innerHTML = q.createSvgTag(6, 0);
 }
-function printSticker() {
-  var v = curVenue(), el = document.getElementById('stk'); if (!el || !el.innerHTML) return;
-  var w = window.open('', '_blank'); if (!w) return toast(t('failed'), true);
-  w.document.write('<!doctype html><meta charset="utf-8"><title>HuKi Club</title><style>body{font-family:sans-serif;text-align:center;padding:30px}svg{width:340px;height:340px}h1{margin:0 0 6px;font-size:40px}h2{margin:0 0 18px;font-size:26px}p{font-size:22px}</style><h1>HuKi Club</h1><h2>' + esc(v.name) + '</h2>' + el.innerHTML + '<p>' + esc(t('sticker_scan')) + '</p><script>setTimeout(function(){print()},300)<\/script>');
-  w.document.close();
+// баннер для печати (А4): армянский и русский вместе. Один QR: новый человек попадает на регистрацию, зарегистрированный сразу вводит сумму чека
+function posterHtml(v) {
+  var q = qrcode(0, 'Q'); q.addData(appBase() + (v ? '?s=' + encodeURIComponent(v.public_code) : '?j=1')); q.make();
+  var steps = v ? [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում՝ անուն և հեռախոս', 'Зарегистрируйтесь за минуту: имя и телефон'], ['Գնումից հետո մուտքագրեք չեկի գումարը', 'После покупки введите сумму чека']]
+    : [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում՝ անուն և հեռախոս', 'Зарегистрируйтесь за минуту: имя и телефон'], ['Գնեք գործընկերների մոտ և ցույց տվեք ձեր QR-ը', 'Покупайте у наших партнёров и показывайте свой QR']];
+  var gift = '<svg class="gift" viewBox="0 0 120 120"><g fill="none" stroke="#ffc233" stroke-width="8"><ellipse cx="45" cy="25" rx="15" ry="13"/><ellipse cx="75" cy="25" rx="15" ry="13"/></g><rect x="12" y="38" width="96" height="24" rx="7" fill="#fff"/><rect x="19" y="58" width="82" height="54" rx="7" fill="#fff"/><rect x="51" y="38" width="18" height="74" fill="#ffc233"/></svg>';
+  return '<!doctype html><html lang="hy"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HuKi Joy</title><style>@page{size:A4;margin:0}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font-family:"Segoe UI","Noto Sans","Noto Sans Armenian",Roboto,"DejaVu Sans",Arial,sans-serif}' +
+    '.p{position:relative;width:210mm;height:296.9mm;overflow:hidden;background:linear-gradient(160deg,#5b4bf5 0%,#a45ce0 48%,#ff6fa5 100%);color:#fff;text-align:center;padding:14mm 14mm 0}.o{position:absolute;border-radius:50%;background:rgba(255,255,255,.13)}.in{position:relative}' +
+    '.brand{display:flex;align-items:center;justify-content:center;gap:4mm;font-size:30pt;font-weight:800}.gift{width:17mm;height:17mm}h1{margin:6mm 0 3mm;font-size:37pt;line-height:1.14;font-weight:800}h2{margin:0;font-size:21pt;line-height:1.2;font-weight:700;color:#ffe9a8}' +
+    '.qr{margin:8mm auto 0;width:104mm;background:#fff;border-radius:9mm;padding:7mm 7mm 4mm;color:#2a2350}.qr svg{display:block;width:90mm;height:90mm}.vn{margin-top:3mm;font-size:17pt;font-weight:800;line-height:1.15;overflow-wrap:anywhere}' +
+    '.st{margin:8mm auto 0;width:174mm;text-align:left}.s{display:flex;align-items:center;gap:5mm;margin-bottom:4mm}.n{flex:none;width:12mm;height:12mm;border-radius:50%;background:#ffc233;color:#2a2350;font-size:19pt;font-weight:800;display:flex;align-items:center;justify-content:center}.s b{display:block;font-size:15.5pt;line-height:1.2}.s span{font-size:12.5pt}' +
+    '.f{margin-top:4mm;font-size:13pt;font-weight:700;line-height:1.35}.u{font-size:16pt;font-weight:800;margin-top:2mm}</style></head><body><div class="p"><div class="o" style="width:95mm;height:95mm;right:-32mm;top:-34mm"></div><div class="o" style="width:80mm;height:80mm;left:-38mm;top:120mm"></div><div class="o" style="width:70mm;height:70mm;right:-26mm;bottom:-20mm"></div><div class="in"><div class="brand">' + gift + 'HuKi Joy</div>' +
+    (v ? '<h1>Գնեք մեզ մոտ<br>և ստացեք նվերներ</h1><h2>Покупайте у нас и получайте подарки</h2>' : '<h1>Գնեք և ստացեք<br>նվերներ</h1><h2>Покупайте и получайте подарки</h2>') +
+    '<div class="qr">' + q.createSvgTag({ cellSize: 6, margin: 0, scalable: true }) + '<div class="vn">' + (v ? esc(v.name) : 'hukijoy.com') + '</div></div><div class="st">' +
+    steps.map(function (x, i) { return '<div class="s"><div class="n">' + (i + 1) + '</div><div><b>' + x[0] + '</b><span>' + x[1] + '</span></div></div>'; }).join('') + '</div>' +
+    (v ? '<div class="f">Յուրաքանչյուր գնման ժամանակ սկանավորեք նորից<br>При каждой покупке сканируйте снова</div><div class="u">hukijoy.com</div>' : '<div class="f">Հավաքեք միավորներ և ընտրեք նվեր<br>Собирайте баллы и выбирайте подарок</div>') + '</div></div></body></html>';
 }
+function openPoster(v) {
+  var w = window.open('', '_blank'); if (!w) return toast(t('failed'), true);
+  w.document.write(posterHtml(v)); w.document.close(); setTimeout(function () { try { w.focus(); w.print(); } catch (e) {} }, 500);
+}
+function printSticker() { var v = curVenue(); if (v && v.public_code) openPoster(v); }
+function ownerPoster(id) { openPoster(id ? byId(li('ov').items, id) : null); }
 function loadImg(u) { return new Promise(function (res) { var im = new Image(); im.crossOrigin = 'anonymous'; im.onload = function () { res(im); }; im.onerror = function () { res(null); }; im.src = u; }); }
 function rrPath(x, X, Y, W, H, R) { x.beginPath(); x.moveTo(X + R, Y); x.arcTo(X + W, Y, X + W, Y + H, R); x.arcTo(X + W, Y + H, X, Y + H, R); x.arcTo(X, Y + H, X, Y, R); x.arcTo(X, Y, X + W, Y, R); x.closePath(); }
 function wrapLines(x, text, maxW, maxLines) {
@@ -1126,7 +1145,7 @@ async function makeShareImage(title, sub, imgUrl) {
   x.textBaseline = 'alphabetic'; x.textAlign = 'center'; x.fillStyle = '#fff'; x.font = '800 70px sans-serif';
   var lines = wrapLines(x, title, 900, 2), y = 690; lines.forEach(function (l) { x.fillText(l, 540, y); y += 82; });
   x.fillStyle = '#ffe28a'; x.font = '800 60px sans-serif'; x.fillText(sub, 540, y + 20);
-  x.fillStyle = 'rgba(255,255,255,.95)'; x.font = '800 56px sans-serif'; x.fillText('HuKi Club', 540, 1010);
+  x.fillStyle = 'rgba(255,255,255,.95)'; x.font = '800 56px sans-serif'; x.fillText('HuKi Joy', 540, 1010);
   return new Promise(function (res) { c.toBlob(function (b) { res(b); }, 'image/png'); });
 }
 async function doShare(text, blob) {

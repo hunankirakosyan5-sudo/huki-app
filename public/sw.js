@@ -1,6 +1,6 @@
 // Минимальный сервис-воркер: нужен для установки; страницы берутся из сети, при отсутствии сети показывается сохранённая оболочка.
-var CACHE = 'huki-v2-106';
-var SHELL = ['./', 'index.html', 'style.css?v=106', 'app.js?v=106', 'i18n.js?v=106', 'icon-192.png'];
+var CACHE = 'huki-v2-107';
+var SHELL = ['./', 'index.html', 'style.css?v=107', 'app.js?v=107', 'i18n.js?v=107', 'icon-192.png'];
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) { e.waitUntil(caches.keys().then(function (k) { return Promise.all(k.filter(function (x) { return x !== CACHE; }).map(function (x) { return caches.delete(x); })); }).then(function () { return self.clients.claim(); })); });
 self.addEventListener('fetch', function (e) {
@@ -12,7 +12,7 @@ self.addEventListener('fetch', function (e) {
 self.addEventListener('push', function (e) {
   var d = {}; try { d = e.data ? e.data.json() : {}; } catch (x) {}
   self.clients.matchAll({ type: 'window' }).then(function (l) { l.forEach(function (c) { c.postMessage('push'); }); });
-  e.waitUntil(self.registration.showNotification(d.title || 'HuKi Club', { body: d.body || 'Նոր ծանուցում · Новое уведомление', icon: 'icon-192.png', badge: 'icon-192.png', vibrate: [200, 100, 200], tag: 'huki', renotify: true, silent: false }));
+  e.waitUntil(self.registration.showNotification(d.title || 'HuKi Joy', { body: d.body || 'Նոր ծանուցում · Новое уведомление', icon: 'icon-192.png', badge: 'icon-192.png', vibrate: [200, 100, 200], tag: 'huki', renotify: true, silent: false }));
 });
 self.addEventListener('notificationclick', function (e) {
   e.notification.close();
