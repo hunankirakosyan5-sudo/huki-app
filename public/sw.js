@@ -1,6 +1,6 @@
 // Минимальный сервис-воркер: нужен для установки; страницы берутся из сети, при отсутствии сети показывается сохранённая оболочка.
-var CACHE = 'huki-v2-104';
-var SHELL = ['./', 'index.html', 'style.css?v=104', 'app.js?v=104', 'i18n.js?v=104', 'icon-192.png'];
+var CACHE = 'huki-v2-105';
+var SHELL = ['./', 'index.html', 'style.css?v=105', 'app.js?v=105', 'i18n.js?v=105', 'icon-192.png'];
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) { e.waitUntil(caches.keys().then(function (k) { return Promise.all(k.filter(function (x) { return x !== CACHE; }).map(function (x) { return caches.delete(x); })); }).then(function () { return self.clients.claim(); })); });
 self.addEventListener('fetch', function (e) {

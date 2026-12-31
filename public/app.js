@@ -233,7 +233,7 @@ function tabsBar(list) {
 function goHome() { stopScan(); if (S.user && S.profile) { S.tab = homeTab(); } else { S.loginKind = null; S.authMode = 'login'; } render(); window.scrollTo(0, 0); }
 function go(tab) {
   S.tab = tab; stopScan();
-  if (S.profile && S.profile.role === 'owner') { S.data.dash = null; ['ov', 'oc', 'og', 'oo'].forEach(function (k) { li(k).ok = false; }); }
+  if (S.profile && S.profile.role === 'owner') { S.data.dash = null; ['ov', 'oc', 'og', 'oo', 'op', 'om', 'ol'].forEach(function (k) { li(k).ok = false; }); }
   else if (S.myVenues.length) { if (tab === 'rep' || tab === 'vp') S.data.vp = null; }
   else if (Date.now() - (S.homeAt || 0) > 60000) S.data = {};
   render();
@@ -330,7 +330,8 @@ var LIST = {
   shops: function (l) { var a = { p_q: l.q, p_cat: l.x }; if (S.myPos) { a.p_lat = S.myPos.lat; a.p_lng = S.myPos.lng; } return ['venue_list', a]; },
   gs: function (l) { return ['gift_list', { p_big: false, p_q: li('gs').q }]; }, gb: function (l) { return ['gift_list', { p_big: true, p_q: li('gs').q }]; },
   ov: function (l) { return ['owner_venues', { p_q: l.q, p_status: l.x }]; }, oc: function () { return ['owner_check', {}]; },
-  og: function (l) { return ['owner_gifts', { p_q: l.q }]; }, oo: function (l) { return ['owner_orders', { p_status: l.x }]; }
+  og: function (l) { return ['owner_gifts', { p_q: l.q }]; }, oo: function (l) { return ['owner_orders', { p_status: l.x }]; }, op: function () { return ['owner_purchases', {}]; },
+  om: function (l) { return ['owner_money', { p_q: l.q }]; }, ol: function (l) { return ['owner_clients', { p_q: l.q }]; }
 };
 function li(k) { return S.lists[k] || (S.lists[k] = { items: [], q: '', x: k === 'oo' ? 'new' : '', more: false, ok: false }); }
 async function loadList(k, more) {
@@ -417,6 +418,7 @@ function clientGifts() {
       var can = b.available >= g.price_points && g.stock > 0, pct = Math.min(100, Math.round(100 * b.available / g.price_points));
       h += '<div class="card"><div class="gift"><div class="ic">' + (g.image_url ? '<img src="' + esc(g.image_url) + '" alt="" style="width:60px;height:60px;border-radius:18px;object-fit:cover">' : '🎁') + '</div><div style="flex:1"><h3>' + esc(g.title) + '</h3><div class="mute">' + fmt(g.price_points) + ' ' + t('pts') + ' · ' + t('left') + ' ' + g.stock + '</div><div class="mute">' + giftPlace(g) + '</div>' +
         '<div class="bar"><i style="width:' + pct + '%"></i></div></div></div>' +
+        (g.video_url ? '<button class="btn sm alt" style="margin-top:8px" onclick="showVideo(\'' + g.id + '\')">▶️ ' + t('gv_show') + '</button>' : '') +
         '<button class="btn mint" ' + (can ? '' : 'disabled') + ' onclick="askGift(\'' + g.id + '\')">' + (can ? t('get_gift') : (g.stock <= 0 ? t('out_of_stock') : t('need_more', { n: fmt(g.price_points - b.available) }))) + '</button><button class="btn sm alt" style="margin-top:8px" onclick="shareGift(\'' + g.id + '\')">📤 ' + t('share_gift') + '</button></div>';
     });
     h += moreBtn(x[2]);
@@ -432,6 +434,14 @@ function showGiftCode(id) {
 }
 function modal(html) { var m = document.createElement('div'); m.className = 'modal'; m.id = 'modal'; m.innerHTML = '<div class="box pop">' + html + '</div>'; document.body.appendChild(m); }
 function closeModal() { var m = document.getElementById('modal'); if (m) m.remove(); }
+// видео подарка: YouTube открывается здесь же, остальное на своей странице
+function ytId(u) { var m = String(u || '').match(/^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{11})/); return m ? m[1] : null; }
+function showVideo(id) {
+  var g = giftBy(id) || byId(li('og').items, id); if (!g || !/^https:\/\//.test(g.video_url || '')) return;
+  var y = ytId(g.video_url); if (!y) { window.open(g.video_url, '_blank', 'noopener'); return; }
+  modal('<h3>' + esc(g.title) + '</h3><iframe src="https://www.youtube-nocookie.com/embed/' + y + '?playsinline=1&rel=0" style="width:100%;aspect-ratio:' + (/shorts\//.test(g.video_url) ? '9/14' : '16/9') + ';border:0;border-radius:16px" allow="autoplay; encrypted-media; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe><button class="btn alt" onclick="closeModal()">' + t('close') + '</button>');
+}
+function goodVideo(u) { return u === '' || /^https:\/\/[^\s"'<>]+$/.test(u); }
 function askGift(id) {
   var g = giftBy(id) || {};
   modal('<h3>' + esc(g.title || '') + '</h3><p>' + t('spend_q', { n: fmt(g.price_points) }) + '</p>' + (g.venue_id ? '<p class="mute">' + t('venue_gift_note', { v: esc(g.venues ? g.venues.name : '') }) + '</p>' :
@@ -773,21 +783,48 @@ async function addStaff() {
 // ---------- владелец сети ----------
 var ownerTabs = [['o_main', 'o_main', '📊'], ['o_venues', 'venues', '🏪'], ['o_check', 'check_tab', '⚖️'], ['o_rules', 'rules', '％'], ['o_gifts', 'gifts', '🎁'], ['o_orders', 'orders', '📦']];
 async function loadOwner() {
-  var k = { o_venues: 'ov', o_check: 'oc', o_gifts: 'og', o_orders: 'oo' }[S.tab]; S.data.dash = null;
-  if (k) await loadList(k); else if (S.tab === 'o_rules') await loadRules(); else await loadDash();
+  var k = { o_venues: 'ov', o_check: 'oc', o_gifts: 'og', o_orders: 'oo', o_money: 'om', o_clients: 'ol' }[S.tab]; S.data.dash = null;
+  if (k) await loadList(k); else if (S.tab === 'o_rules') await loadRules(); else { await loadDash(); await loadList('op'); }
 }
 async function loadRules() { var r = await sb.rpc('owner_rules'); S.data.rules = r.data || []; }
 async function ownerTab(tab) {
   if (tab === 'o_check') { await need('oc'); return ownerCheck; } if (tab === 'o_gifts') { await need('og'); return ownerGifts; } if (tab === 'o_orders') { await need('oo'); return ownerOrders; }
+  if (tab === 'o_money') { await need('om'); return ownerMoney; } if (tab === 'o_clients') { await need('ol'); return ownerClients; }
   if (tab === 'o_venues') { await need('ov'); return ownerVenues; } if (tab === 'o_rules') { if (!S.data.rules) await loadRules(); return ownerRules; }
-  if (!S.data.dash) await loadDash(); return ownerMain;
+  if (!S.data.dash) await loadDash(); await need('op'); return ownerMain;
 }
 async function loadDash() { var r = await sb.rpc('owner_dashboard', { p_days: S.repDays === undefined ? 30 : S.repDays }); S.data.dash = r.data || {}; S.data.set = S.data.dash.set || {}; if (r.error) toast(errText(r.error), true); }
+// одна покупка глазами владельца сети: сколько платит заведение, сколько получил клиент, сколько осталось
+function opRow(p) {
+  var off = p.status === 'refunded';
+  return '<details class="more"><summary><b>' + fmt(p.amount) + ' ֏</b> · ' + esc(p.venue) + (p.status !== 'confirmed' ? ' <span class="pill warn">' + t('ps_' + p.status) + '</span>' : '') + '<br><span class="mute">' + dt(p.created_at) + ' · ' + esc(p.client || '') + (off ? '' : ' · ' + t('op_left') + ': <b style="color:var(--ok)">' + fmt(p.left) + ' ֏</b>') + '</span></summary>' +
+    (off ? '<p class="mute">' + t('op_refunded') + '</p>' : rowKV(t('op_fee'), fmt(p.fee) + ' ֏') + (p.discount > 0 ? rowKV(t('op_client') + ': ' + t('op_disc'), fmt(p.discount) + ' ֏') : '') + (p.points > 0 ? rowKV(t('op_client') + ': ' + t('op_pts'), fmt(p.points)) : '') + (p.bonus > 0 ? rowKV(t('op_client') + ': ' + t('op_bonus'), fmt(p.bonus) + ' ' + t('op_pts')) : '') + rowKV(t('op_left'), fmt(p.left) + ' ֏', 'var(--ok)')) + '</details>';
+}
+// деньги от каждого заведения и баллы каждого клиента
+function backBtn() { return '<button class="btn sm alt" onclick="go(\'o_main\')">← ' + t('back') + '</button>'; }
+function ownerMoney() {
+  var h = header() + backBtn() + '<h2>🏪 ' + t('om_title') + '</h2><p class="mute">' + t('om_hint') + '</p>' + searchBox('om');
+  li('om').items.forEach(function (v) {
+    h += '<div class="card"><h3>' + esc(v.name) + '</h3>' + rowKV(t('d_n'), fmt(v.n) + ' · ' + fmt(v.turnover) + ' ֏') + rowKV(t('om_fee'), fmt(v.fee) + ' ֏') + rowKV(t('om_gifts'), fmt(v.gifts) + ' ֏', 'var(--violet)') + rowKV(t('op_left'), fmt(v.left) + ' ֏', 'var(--ok)') + rowKV(t('om_paid'), fmt(v.paid) + ' ֏') + rowKV(t('om_wait'), fmt(v.wait) + ' ֏') + '</div>';
+  });
+  if (!li('om').items.length) h += '<div class="card"><p class="mute">' + t('no_data') + '</p></div>';
+  return h + moreBtn('om') + tabsBar(ownerTabs);
+}
+function ownerClients() {
+  var h = header() + backBtn() + '<h2>👥 ' + t('ol_title') + '</h2>' + searchBox('ol');
+  li('ol').items.forEach(function (c) {
+    h += '<div class="card"><h3>' + esc(c.name || '') + '</h3><p class="mute">' + esc(c.phone || '') + '</p>' + rowKV(t('ol_total'), fmt(c.total)) + rowKV(t('ol_ready'), fmt(c.ready), 'var(--ok)') + rowKV(t('ol_drams'), fmt(c.drams) + ' ֏', 'var(--violet)') + rowKV(t('d_n'), fmt(c.n) + ' · ' + fmt(c.spent) + ' ֏') + '</div>';
+  });
+  if (!li('ol').items.length) h += '<div class="card"><p class="mute">' + t('no_data') + '</p></div>';
+  return h + moreBtn('ol') + tabsBar(ownerTabs);
+}
 function ownerMain() {
   var a = S.data.dash || {}, st = S.data.set || {}, h = header() + '<h2>' + t('o_main') + '</h2>' + periodSeg();
   var todo = [[a.pending, 'td_pending', 'o_venues'], [a.checks, 'td_checks', 'o_check'], [a.orders, 'td_orders', 'o_orders']].filter(function (x) { return x[0] > 0; });
   if (todo.length) h += '<div class="card" style="border:2px solid var(--pink)"><h3>' + t('td_title') + '</h3>' + todo.map(function (x) { return '<div class="row" style="cursor:pointer" onclick="go(\'' + x[2] + '\')"><span>' + t(x[1]) + '</span><b>' + x[0] + ' →</b></div>'; }).join('') + '</div>';
-  h += '<div class="card"><h3>' + t('st_money') + '</h3>' + rowKV(t('d_income'), fmt(a.income) + ' ֏', 'var(--ok)') + '<p class="mute">' + t('d_income_hint') + '</p>' + rowKV(t('d_turnover'), fmt(a.turnover) + ' ֏') + rowKV(t('d_n'), fmt(a.n)) + rowKV(t('d_fee'), fmt(a.fee) + ' ֏') + rowKV(t('d_points_live'), fmt(a.points_live)) + (a.at && Date.now() - new Date(a.at) > 90000 ? '<p class="mute">' + t('data_at', { d: dt(a.at) }) + '</p>' : '') + '</div>';
+  h += '<button class="btn" onclick="go(\'o_money\')">🏪 ' + t('om_title') + '</button><button class="btn mint" onclick="go(\'o_clients\')">👥 ' + t('ol_title') + '</button>';
+  h += '<div class="card"><h3>' + t('st_money') + '</h3>' + rowKV(t('d_fee'), fmt(a.fee) + ' ֏') + rowKV('− ' + t('d_cost_points'), fmt(a.cost_points) + ' ֏') + rowKV('− ' + t('d_cost_bonus'), fmt(a.cost_bonus) + ' ֏') + rowKV('= ' + t('d_income'), fmt(a.income) + ' ֏', 'var(--ok)') + '<p class="mute">' + t('d_income_hint') + '</p>' + rowKV(t('d_turnover'), fmt(a.turnover) + ' ֏') + rowKV(t('d_n'), fmt(a.n)) + rowKV(t('d_points_live'), fmt(a.points_live)) + '</div><div class="card"><h3>🎁 ' + t('gf_title') + '</h3>' + rowKV(t('gf_need'), fmt(a.gift_fund) + ' ֏', 'var(--violet)') + rowKV(t('gf_paid'), fmt(a.paid) + ' ֏') + '<p class="mute">' + t('gf_hint') + '</p>' + (a.at && Date.now() - new Date(a.at) > 90000 ? '<p class="mute">' + t('data_at', { d: dt(a.at) }) + '</p>' : '') + '</div>';
+  h += '<div class="card"><h3>' + t('op_title') + '</h3><p class="mute">' + t('op_hint') + '</p>' + (li('op').items.map(opRow).join('') || '<p class="mute">' + t('no_purchases') + '</p>') + '</div>' + moreBtn('op');
   h += '<div class="card"><h3>' + t('d_debts') + '</h3>' + (a.debt_n > 1 ? rowKV(t('debt_total', { n: fmt(a.debt_n) }), fmt(a.debt_total) + ' ֏') + (a.debt_late > 0 ? rowKV(t('d_late'), fmt(a.debt_late) + ' ֏', 'var(--bad)') : '') : '') + ((a.debts || []).length ? a.debts.map(function (x) {
     return '<div class="row"><div><b>' + esc(x.name) + '</b>' + (x.late > 0 ? ' <span class="pill bad">' + t('d_late') + '</span>' : '') + (x.credit > 0 ? '<div class="mute">' + t('d_credit') + ': ' + fmt(x.credit) + ' ֏</div>' : '') + '</div><b>' + fmt(x.unpaid) + ' ֏</b></div>'; }).join('') : '<p class="mute">' + t('d_nodebts') + '</p>') + '<p class="mute">' + t('d_auto') + '</p></div>';
   h += '<div class="card"><h3>' + t('d_people') + '</h3>' + rowKV(t('d_clients'), fmt(a.clients)) + rowKV(t('d_clients_new'), fmt(a.clients_new)) + rowKV(t('d_buyers'), fmt(a.buyers)) + rowKV(t('d_venues'), fmt(a.venues)) + '</div>';
@@ -901,10 +938,10 @@ function ownerGifts() {
   var h = header() + '<h2>' + t('gifts') + '</h2><p class="mute">' + t('g_hint') + '</p>';
   h += searchBox('og');
   li('og').items.forEach(function (g) {
-    h += '<div class="card">' + (g.image_url ? '<img src="' + esc(g.image_url) + '" alt="" style="width:80px;height:80px;border-radius:18px;object-fit:cover;float:right">' : '') + '<b>' + esc(g.title) + '</b> ' + (g.active ? '' : '<span class="pill warn">off</span>') + '<div class="two"><div><label>' + t('gift_price') + '</label><input id="g_p' + g.id + '" type="number" value="' + g.price_points + '"></div><div><label>' + t('gift_stock') + '</label><input id="g_s' + g.id + '" type="number" value="' + g.stock + '"></div></div>' + placeSelect('g_v' + g.id, g.venue_id, g.venue_name) + '<label>' + t('g_cost') + '</label><input id="g_c' + g.id + '" type="number" inputmode="numeric" value="' + (g.cost || 0) + '">' +
+    h += '<div class="card">' + (g.image_url ? '<img src="' + esc(g.image_url) + '" alt="" style="width:80px;height:80px;border-radius:18px;object-fit:cover;float:right">' : '') + '<b>' + esc(g.title) + '</b> ' + (g.active ? '' : '<span class="pill warn">off</span>') + '<div class="two"><div><label>' + t('gift_price') + '</label><input id="g_p' + g.id + '" type="number" value="' + g.price_points + '"></div><div><label>' + t('gift_stock') + '</label><input id="g_s' + g.id + '" type="number" value="' + g.stock + '"></div></div>' + placeSelect('g_v' + g.id, g.venue_id, g.venue_name) + '<label>' + t('g_cost') + '</label><input id="g_c' + g.id + '" type="number" inputmode="numeric" value="' + (g.cost || 0) + '"><label>▶️ ' + t('gv_label') + '</label><input id="g_vd' + g.id + '" type="url" placeholder="https://..." value="' + esc(g.video_url || '') + '">' + (g.video_url ? '<button class="btn sm alt" onclick="showVideo(\'' + g.id + '\')">▶️ ' + t('gv_show') + '</button> ' : '') +
       '<label class="btn sm alt" style="cursor:pointer">📷 ' + t('upload_photo') + '<input type="file" accept="image/*" style="display:none" onchange="uploadGiftPhoto(\'' + g.id + '\',this)"></label><button class="btn sm" onclick="saveGift(\'' + g.id + '\',' + g.active + ')">' + t('save') + '</button><button class="btn sm alt" onclick="saveGift(\'' + g.id + '\',' + (!g.active) + ')">' + (g.active ? t('hide') : t('activate')) + '</button></div>';
   });
-  h += moreBtn('og') + '<div class="card"><h3>' + t('add') + '</h3><label>' + t('gift_title') + '</label><input id="ng_t"><div class="two"><div><label>' + t('gift_price') + '</label><input id="ng_p" type="number"></div><div><label>' + t('gift_stock') + '</label><input id="ng_s" type="number" value="1"></div></div>' + placeSelect('ng_v') + '<label>' + t('g_cost') + '</label><input id="ng_c" type="number" inputmode="numeric" placeholder="0"><label class="btn sm alt" style="cursor:pointer;display:inline-block;margin:6px 0">📷 ' + t('upload_photo') + '<input id="ng_f" type="file" accept="image/*" style="display:none" onchange="var n=this.files[0]?this.files[0].name:\'\';document.getElementById(\'ng_fn\').textContent=n"></label> <span id="ng_fn" class="mute"></span><br><button class="btn" onclick="addGift()">' + t('add') + '</button></div>';
+  h += moreBtn('og') + '<div class="card"><h3>' + t('add') + '</h3><label>' + t('gift_title') + '</label><input id="ng_t"><div class="two"><div><label>' + t('gift_price') + '</label><input id="ng_p" type="number"></div><div><label>' + t('gift_stock') + '</label><input id="ng_s" type="number" value="1"></div></div>' + placeSelect('ng_v') + '<label>' + t('g_cost') + '</label><input id="ng_c" type="number" inputmode="numeric" placeholder="0"><label>▶️ ' + t('gv_label') + '</label><input id="ng_vd" type="url" placeholder="https://..."><p class="mute">' + t('gv_hint') + '</p><label class="btn sm alt" style="cursor:pointer;display:inline-block;margin:6px 0">📷 ' + t('upload_photo') + '<input id="ng_f" type="file" accept="image/*" style="display:none" onchange="var n=this.files[0]?this.files[0].name:\'\';document.getElementById(\'ng_fn\').textContent=n"></label> <span id="ng_fn" class="mute"></span><br><button class="btn" onclick="addGift()">' + t('add') + '</button></div>';
   return h + tabsBar(ownerTabs);
 }
 function resizeImage(file, max) {
@@ -919,12 +956,14 @@ async function uploadGiftPhoto(id, inp) {
   try { var r = await sb.rpc('gift_image', { p_id: id, p_image: await sendImage(f, 700) }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); } catch (e) { toast(t('error'), true); }
 }
 async function saveGift(id, active) {
-  var r = await sb.rpc('gift_save', { p_id: id, p_price: parseInt(val('g_p' + id), 10) || 0, p_stock: parseInt(val('g_s' + id), 10) || 0, p_active: active, p_venue: val('g_v' + id) || null, p_cost: parseInt(val('g_c' + id), 10) || 0 });
+  if (!goodVideo(val('g_vd' + id))) return toast(t('gv_bad'), true);
+  var r = await sb.rpc('gift_save', { p_id: id, p_price: parseInt(val('g_p' + id), 10) || 0, p_stock: parseInt(val('g_s' + id), 10) || 0, p_active: active, p_venue: val('g_v' + id) || null, p_cost: parseInt(val('g_c' + id), 10) || 0, p_video: val('g_vd' + id) });
   if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render();
 }
 async function addGift() {
   if (!val('ng_t') || !(parseInt(val('ng_p'), 10) > 0)) return toast(t('gift_title'), true);
-  var fi = document.getElementById('ng_f'), file = fi && fi.files && fi.files[0], a = { p_title: val('ng_t'), p_price: parseInt(val('ng_p'), 10), p_stock: parseInt(val('ng_s'), 10) || 0, p_active: true, p_venue: val('ng_v') || null, p_cost: parseInt(val('ng_c'), 10) || 0 };
+  if (!goodVideo(val('ng_vd'))) return toast(t('gv_bad'), true);
+  var fi = document.getElementById('ng_f'), file = fi && fi.files && fi.files[0], a = { p_title: val('ng_t'), p_price: parseInt(val('ng_p'), 10), p_stock: parseInt(val('ng_s'), 10) || 0, p_active: true, p_venue: val('ng_v') || null, p_cost: parseInt(val('ng_c'), 10) || 0, p_video: val('ng_vd') };
   if (file) { try { a.p_image = await sendImage(file, 700); } catch (e) { return toast(t('error'), true); } }
   var r = await sb.rpc('gift_save', a); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render();
 }
