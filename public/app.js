@@ -118,7 +118,7 @@ async function doRegister() {
   if (S.regBusy) return; S.regBusy = true;
   setKeep();
   var a = { p_phone: ph, p_name: nm, p_role: isOwner ? 'venue_staff' : 'client', p_lang: S.lang };
-  a.p_password = pw; if (!isOwner) { if (getRef()) a.p_ref = getRef(); }
+  a.p_password = pw; if (!isOwner) { var pr = (val('f_ref') || getRef() || '').trim(); if (pr) a.p_ref = pr; }
   var r = await sb.rpc('auth_register', a); S.regBusy = false;
   if (r.data && r.data.error === 'exists' && !isOwner) { S.authMode = 'login'; toast(t('exists')); render(); document.getElementById('f_phone').value = ph; return doLogin(); }
   if (r.data && r.data.error) return toast(t(r.data.error), true);
@@ -265,7 +265,7 @@ function authScreen() {
     '<button class="' + (own ? 'on' : '') + '" onclick="S.regRole=\'owner\';render()">' + t('iam_owner') + '</button></div>' + (own ? '<label>' + t('name') + '</label><input id="f_name" autocomplete="name">' : '');
   h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username" value="' + esc(reg ? '' : S.loginKind ? S.loginPhone || '' : savedPhone()) + '">';
   if (reg || S.loginKind === 'staff' || S.loginKind === 'client') h += '<label>' + t(reg && !own ? 'pw_new' : 'password') + '</label><div style="position:relative"><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t(own ? 'pass_hint' : 'pw_ph') : '') + '" style="padding-right:48px"><button type="button" onclick="togglePass(this)" aria-label="show/hide" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:22px;cursor:pointer;width:auto;padding:6px 10px;box-shadow:none">👁</button></div>'
-    + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="f_keep" type="checkbox" checked style="width:auto"> ' + t('remember_me') + '</label>' + (reg && !own ? '<p class="mute">' + t('pw_why') + '</p>' : '');
+    + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="f_keep" type="checkbox" checked style="width:auto"> ' + t('remember_me') + '</label>' + (reg && !own ? '<p class="mute">' + t('pw_why') + '</p><label>' + t('promo_in') + '</label><input id="f_ref" autocapitalize="characters" maxlength="20" value="' + esc(getRef()) + '">' : '');
   h += '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : (S.loginKind ? t('login') : t('next'))) + '</button>';
   if (reg && !own) h += '<p class="mute center">' + t('client_hint') + '</p>';
   if (!reg && S.loginKind === 'client') h += '<p class="center"><a href="#" onclick="forgot();return false" style="color:var(--violet);font-weight:800">' + t('forgot_pass') + '</a></p>';
@@ -306,6 +306,7 @@ function notifText(n) {
   if (k === 'ask_yes') return t('n_ask_yes', { amount: fmt(d.amount), pay: fmt(d.to_pay) });
   if (k === 'first_bonus') return t('n_first_bonus', { n: fmt(d.points) });
   if (k === 'points_gift') return t('n_points_gift', { from: d.from || '', n: fmt(d.points) });
+  if (k === 'referral_signup') return t('n_referral_signup', { n: fmt(d.points) });
   if (k === 'referral_bonus') return t('n_referral_bonus', { n: fmt(d.points) });
   return t('n_' + k, { venue: d.venue, amount: fmt(d.amount), title: d.title, address: d.address });
 }
@@ -383,7 +384,7 @@ function homeTab() { var p = S.profile; return p.role === 'owner' ? 'o_main' : (
 // ---------- клиент ----------
 async function loadClient() {
   var rs = await Promise.all([sb.rpc('client_home'), sb.rpc('ads_list')]), r = rs[0], d = S.data; if (r.error) { d.bal = d.bal || { total: 0, available: 0, pending: 0 }; toast(errText(r.error), true); return; }
-  d.ads = rs[1].error || !rs[1].data ? { home: [], gift: [] } : rs[1].data;
+  d.ads = adLimit(rs[1].error || !rs[1].data ? { home: [], gift: [] } : rs[1].data);
   S.homeAt = Date.now(); Object.assign(d, r.data); d.reviewed = {}; (d.purchases || []).forEach(function (p) { if (p.rev) d.reviewed[p.id] = 1; });
 }
 // ---------- длинные списки: по 20, с поиском ----------
@@ -457,7 +458,7 @@ function clientHome() {
     '<button class="' + (ch === 'points' ? 'on' : '') + '" onclick="setChoice(\'points\')">' + t('opt_points') + '</button></div><p class="mute">' + t('choose_hint') + ' ' + t('mix_client') + '</p>';
   h += '<div class="card"><h3>💝 ' + t('pg_btn') + '</h3><p class="mute">' + t('pg_hint') + '</p><button class="btn" onclick="pgModal()">' + t('pg_btn') + '</button></div>';
   h += famCard();
-  h += '<div class="card"><h3>🎁 ' + t('invite_btn') + '</h3><p class="mute">' + t('invite_hint') + '</p><button class="btn mint" onclick="shareInvite()">📤 ' + t('invite_btn') + '</button></div>';
+  h += '<div class="card"><h3>🎁 ' + t('invite_btn') + '</h3><p class="mute">' + t('invite_hint') + '</p>' + (S.profile.qr_code ? '<p class="mute" style="margin-bottom:0">' + t('promo_mine') + '</p><div style="font-size:28px;font-weight:900;letter-spacing:3px" id="mypromo">' + esc(S.profile.qr_code) + '</div><button class="btn sm alt" onclick="copyPromo()">📋 ' + t('promo_copy') + '</button> ' : '') + '<button class="btn mint" onclick="shareInvite()">📤 ' + t('invite_btn') + '</button></div>';
   return h + tabsBar(clientTabs);
 }
 var clientTabs = [['home', 'home', '🏠'], ['shops', 'shops_tab', '🏪'], ['gifts', 'gifts', '🎁'], ['hist', 'history', '🧾'], ['qr', 'myqr', '📱']];
@@ -598,6 +599,17 @@ async function showShop(id) {
   if (v.lat != null && v.lng != null && window.L && document.getElementById('vmap')) {
     var vm = L.map('vmap').setView([v.lat, v.lng], 16); L.tileLayer(TILES, { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(vm); L.marker([v.lat, v.lng], { title: v.name }).addTo(vm); window._vmap = vm; setTimeout(function () { vm.invalidateSize(); }, 80);
   }
+}
+function adLimit(ads) {
+  var day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Yerevan' });
+  ['home', 'gift'].forEach(function (pl) {
+    ads[pl] = (ads[pl] || []).filter(function (a) {
+      if (!a.max_per_day) return true; var k = 'huki_ad_' + a.id + '_' + day, n = 0;
+      try { n = +localStorage.getItem(k) || 0; } catch (e) {}
+      if (n >= a.max_per_day) return false; try { localStorage.setItem(k, String(n + 1)); } catch (e) {} return true;
+    });
+  });
+  return ads;
 }
 function telHref(p) { return String(p || '').replace(/[^\d+]/g, ''); }
 function adsHtml(place) {
@@ -1069,16 +1081,37 @@ async function findPlace(id) {
   el.innerHTML = S.places.map(function (v, i) { return '<div class="row" style="cursor:pointer" onclick="setPlace(\'' + id + '\',\'' + v.id + '\',S.places[' + i + '].name)"><div>🏪 <b>' + esc(v.name) + '</b><div class="mute">' + esc(v.address || '') + '</div></div></div>'; }).join('') || '<p class="mute">' + t('no_data') + '</p>';
 }
 function setPlace(id, v, n) { document.getElementById(id).value = v; document.getElementById(id + '_b').textContent = (v ? '🏪 ' + n : '🚚 ' + t('by_delivery')) + ' ▾'; closeModal(); }
+function adDate(ts, back) { if (!ts) return ''; return new Date(new Date(ts).getTime() - (back ? 864e5 : 0)).toLocaleDateString('sv-SE', { timeZone: 'Asia/Yerevan' }); }
+function adFields(p, a) {
+  a = a || {}; var o = '';
+  for (var k = 0; k <= 9; k++) o += '<option value="' + k + '"' + (k === (a.sort || 0) ? ' selected' : '') + '>' + k + '</option>';
+  return '<label>' + t('ad_place') + '</label><select id="' + p + 'p"><option value="home"' + (a.place !== 'gift' ? ' selected' : '') + '>' + t('ad_home') + '</option><option value="gift"' + (a.place === 'gift' ? ' selected' : '') + '>' + t('ad_gift') + '</option></select>' +
+    '<label>' + t('ad_text') + '</label><input id="' + p + 't" maxlength="120" value="' + esc(a.body || '') + '">' +
+    '<label>' + t('ad_start') + '</label><input id="' + p + 's" type="date" value="' + adDate(a.starts_at) + '"><label>' + t('ad_end') + '</label><input id="' + p + 'e" type="date" value="' + adDate(a.ends_at, 1) + '">' +
+    '<label>' + t('ad_hours') + '</label><div style="display:flex;gap:8px"><input id="' + p + 'f" type="number" min="0" max="23" placeholder="0–23" value="' + (a.hour_from == null ? '' : a.hour_from) + '"><input id="' + p + 'h" type="number" min="1" max="24" placeholder="1–24" value="' + (a.hour_to == null ? '' : a.hour_to) + '"></div><p class="mute">' + t('ad_hours_hint') + '</p>' +
+    '<label>' + t('ad_max') + '</label><input id="' + p + 'm" type="number" min="1" max="50" value="' + (a.max_per_day == null ? '' : a.max_per_day) + '"><label>' + t('ad_prio') + '</label><select id="' + p + 'o">' + o + '</select>';
+}
+function adRead(p) {
+  var n = function (id) { var x = val(id); return x === '' ? null : parseInt(x, 10); }, f = n(p + 'f'), h = n(p + 'h');
+  if ((f === null) !== (h === null)) { toast(t('ad_hours_pair'), true); return null; }
+  return { p_place: val(p + 'p'), p_body: val(p + 't'), p_start: val(p + 's') || null, p_end: val(p + 'e') || null, p_hour_from: f, p_hour_to: h, p_max_day: n(p + 'm'), p_sort: n(p + 'o') || 0 };
+}
+function adSummary(a) {
+  var x = [];
+  if (a.starts_at || a.ends_at) x.push((a.starts_at ? adDate(a.starts_at) : '…') + ' → ' + (a.ends_at ? adDate(a.ends_at, 1) : '…'));
+  if (a.hour_from != null) x.push('🕒 ' + a.hour_from + ':00–' + a.hour_to + ':00');
+  if (a.max_per_day) x.push(a.max_per_day + '×/' + t('ad_day'));
+  if (a.sort) x.push('★ ' + a.sort);
+  return x.join(' · ');
+}
 function ownerAds() {
   var h = header() + '<h2>📣 ' + t('ads_title') + '</h2><p class="mute">' + t('ads_hint') + '</p>';
   (S.data.oads || []).forEach(function (a) {
-    h += '<div class="card"><b>' + esc(a.name) + '</b> <span class="pill">' + t(a.place === 'gift' ? 'ad_gift' : 'ad_home') + '</span> <span class="pill ' + (a.active ? 'ok' : 'warn') + '">' + t(a.active ? 'ad_on' : 'ad_off') + '</span><div>' + esc(a.body || '') + '</div><div class="mute">' + t('ad_clicks') + ': ' + a.clicks + (a.ends_at ? ' · ' + t('ad_until') + ' ' + dOnly(a.ends_at) : '') + '</div>' +
-      '<button class="btn sm alt" onclick="adSet(\'' + a.id + '\',' + !a.active + ')">' + t(a.active ? 'ad_off_btn' : 'ad_on_btn') + '</button> <button class="btn sm alt" onclick="adDel(\'' + a.id + '\')">' + t('ad_del') + '</button></div>';
+    h += '<div class="card"><b>' + esc(a.name) + '</b> <span class="pill">' + t(a.place === 'gift' ? 'ad_gift' : 'ad_home') + '</span> <span class="pill ' + (a.active ? 'ok' : 'warn') + '">' + t(a.active ? 'ad_on' : 'ad_off') + '</span><div>' + esc(a.body || '') + '</div><div class="mute">' + t('ad_clicks') + ': ' + a.clicks + '</div>' + (adSummary(a) ? '<div class="mute">' + esc(adSummary(a)) + '</div>' : '') +
+      '<button class="btn sm alt" onclick="adEditOpen(\'' + a.id + '\')">✏️ ' + t('ad_edit') + '</button> <button class="btn sm alt" onclick="adSet(\'' + a.id + '\',' + !a.active + ')">' + t(a.active ? 'ad_off_btn' : 'ad_on_btn') + '</button> <button class="btn sm alt" onclick="adDel(\'' + a.id + '\')">' + t('ad_del') + '</button></div>';
   });
   if (!(S.data.oads || []).length) h += '<div class="card"><p class="mute">' + t('ad_none') + '</p></div>';
-  h += '<div class="card"><h3>' + t('ad_add') + '</h3><label>' + t('ad_venue') + '</label><input id="ad_v" type="hidden" value=""><button type="button" class="btn sm alt" id="ad_v_b" style="width:100%" onclick="pickAdVenue()">🏪 ' + t('ad_pick') + ' ▾</button>' +
-    '<label>' + t('ad_place') + '</label><select id="ad_p"><option value="home">' + t('ad_home') + '</option><option value="gift">' + t('ad_gift') + '</option></select>' +
-    '<label>' + t('ad_text') + '</label><input id="ad_t" maxlength="120"><label>' + t('ad_days') + '</label><input id="ad_d" type="number" min="1" max="365"><button class="btn" onclick="adAdd()">' + t('ad_add') + '</button></div>';
+  h += '<div class="card"><h3>' + t('ad_add') + '</h3><label>' + t('ad_venue') + '</label><input id="ad_v" type="hidden" value=""><button type="button" class="btn sm alt" id="ad_v_b" style="width:100%" onclick="pickAdVenue()">🏪 ' + t('ad_pick') + ' ▾</button>' + adFields('ad_') + '<button class="btn" onclick="adAdd()">' + t('ad_add') + '</button></div>';
   return h + tabsBar(ownerTabs);
 }
 function pickAdVenue() {
@@ -1086,8 +1119,18 @@ function pickAdVenue() {
 }
 async function adAdd() {
   if (!val('ad_v')) return toast(t('ad_pick'), true);
-  var d = val('ad_d'), r = await sb.rpc('owner_ad_save', { p_venue: val('ad_v'), p_place: val('ad_p'), p_body: val('ad_t'), p_days: d === '' ? null : parseInt(d, 10) });
+  var a = adRead('ad_'); if (!a) return; a.p_venue = val('ad_v');
+  var r = await sb.rpc('owner_ad_save', a);
   if (r.error) return toast(errText(r.error), true); toast(t('saved')); render();
+}
+function adEditOpen(id) {
+  var a = (S.data.oads || []).filter(function (x) { return x.id === id; })[0]; if (!a) return; S.adEdit = id;
+  modal('<h3>✏️ ' + esc(a.name) + '</h3>' + adFields('ae_', a) + '<button class="btn" onclick="adEditSave()">' + t('save') + '</button> <button class="btn alt" onclick="closeModal()">' + t('close') + '</button>');
+}
+async function adEditSave() {
+  var a = adRead('ae_'); if (!a) return; a.p_id = S.adEdit;
+  var r = await sb.rpc('owner_ad_update', a);
+  if (r.error) return toast(errText(r.error), true); closeModal(); toast(t('saved')); render();
 }
 async function adSet(id, on) { var r = await sb.rpc('owner_ad_set', { p_id: id, p_active: on }); if (r.error) return toast(errText(r.error), true); render(); }
 async function adDel(id) { var r = await sb.rpc('owner_ad_delete', { p_id: id }); if (r.error) return toast(errText(r.error), true); render(); }
@@ -1328,6 +1371,7 @@ async function shareGift(id) {
   var blob = await makeShareImage(g.title, t('share_pts', { n: fmt(g.price_points) }), g.image_url);
   doShare(t('share_text', { g: g.title, n: fmt(g.price_points) }), blob);
 }
+async function copyPromo() { var c = S.profile && S.profile.qr_code || ''; try { await navigator.clipboard.writeText(c); toast(t('share_copied')); } catch (e) { toast(c); } }
 async function shareInvite() {
   var blob = await makeShareImage(t('tagline'), t('invite_btn'), null);
   doShare(t('invite_text'), blob);
