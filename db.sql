@@ -2070,3 +2070,311 @@ begin
     cross join lateral (select count(*) n, coalesce(sum(points_spent),0) s from gift_orders where client_id = c.id and status <> 'cancelled') o);
 end $$;
 create index gift_orders_created on gift_orders(created_at);
+
+-- ===== v108: сумму пишет заведение, подтверждает клиент; без PIN; семья на многих телефонах; проверка номера; важность на карте =====
+alter table purchase_requests drop constraint purchase_requests_amount_check;
+alter table purchase_requests add constraint purchase_requests_amount_check check (amount > 0 or (status in ('here','cancelled','expired') and amount = 0));
+alter table purchase_requests drop constraint purchase_requests_status_check;
+alter table purchase_requests add constraint purchase_requests_status_check check (status in ('here','pending','confirmed','rejected','expired','cancelled'));
+alter table purchase_requests add column staff_id uuid, add column asked_at timestamptz;
+alter table profiles add column phone_ok boolean not null default false;
+update profiles set phone_ok = true where tg_chat_id is not null;
+alter table venues add column map_level smallint not null default 1 check (map_level between 0 and 3);
+create table links(code_hash text primary key, user_id uuid not null references profiles(id) on delete cascade, kind text not null check (kind in ('phone','tg')), expires_at timestamptz not null);
+create index links_user on links(user_id, kind);
+create table tg_start(chat bigint primary key, user_id uuid not null references profiles(id) on delete cascade, at timestamptz not null default now());
+
+-- клиент у кассы: отсканировал баннер
+create or replace function venue_checkin(p_code text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v venues; c profiles; r purchase_requests; s record;
+begin
+  select * into c from profiles where id = auth.uid() and role = 'client' for update;
+  if not found then raise exception 'clients only'; end if;
+  select * into v from venues where public_code = upper(trim(p_code)) and status = 'active';
+  if not found then raise exception 'venue not found'; end if;
+  if v.paused then raise exception 'venue paused'; end if;
+  select * into r from purchase_requests where client_id = c.id and venue_id = v.id and ((status = 'here' and created_at > now() - interval '3 hours') or (status = 'pending' and created_at > now() - interval '14 days')) order by created_at desc limit 1;
+  if not found then
+    if (select count(*) from purchase_requests where client_id = c.id and created_at > now() - interval '1 day') >= 30 then raise exception 'too many requests'; end if;
+    insert into purchase_requests(venue_id, client_id, amount, status) values (v.id, c.id, 0, 'here') returning * into r;
+    for s in select user_id from venue_staff where venue_id = v.id loop
+      perform notify(s.user_id, 'here', jsonb_build_object('venue', v.name, 'client', coalesce(c.display_name,'')));
+    end loop;
+  elsif r.status = 'here' then update purchase_requests set created_at = now() where id = r.id; end if;
+  return jsonb_build_object('id', r.id, 'venue', v.name, 'status', r.status);
+end $$;
+
+-- заведение пишет сумму: клиент найден по QR или уже отметился у кассы
+create or replace function offer_purchase(p_venue uuid, p_amount bigint, p_client uuid default null, p_request uuid default null) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v venues; r purchase_requests; cl uuid; mx numeric;
+begin
+  if not is_staff_of(p_venue) then raise exception 'not staff of this venue'; end if;
+  select * into v from venues where id = p_venue and status = 'active';
+  if not found then raise exception 'venue not active'; end if;
+  if v.paused then raise exception 'venue paused'; end if;
+  if (effective_rule(p_venue)).id is null then raise exception 'no percent rule'; end if;
+  select value into mx from settings where key = 'claim_max_amount';
+  if p_amount is null or p_amount < 1 or p_amount > coalesce(mx, 1e8) then raise exception 'bad amount'; end if;
+  if p_request is not null then select client_id into cl from purchase_requests where id = p_request and venue_id = p_venue; else cl := p_client; end if;
+  perform 1 from profiles where id = cl and role = 'client' for update;
+  if not found then raise exception 'client not found'; end if;
+  if exists (select 1 from purchase_requests where client_id = cl and venue_id = p_venue and status = 'pending' and created_at > now() - interval '14 days') then raise exception 'already pending'; end if;
+  update purchase_requests set status = 'pending', amount = p_amount, staff_id = auth.uid(), asked_at = now(), created_at = now() where id = (select id from purchase_requests where client_id = cl and venue_id = p_venue and status = 'here' order by created_at desc limit 1) returning * into r;
+  if not found then insert into purchase_requests(venue_id, client_id, amount, status, staff_id, asked_at) values (p_venue, cl, p_amount, 'pending', auth.uid(), now()) returning * into r; end if;
+  perform notify(cl, 'ask', jsonb_build_object('venue', v.name, 'amount', p_amount));
+  return jsonb_build_object('id', r.id, 'amount', r.amount, 'status', r.status);
+end $$;
+create or replace function cancel_offer(p_id uuid) returns void language plpgsql security definer set search_path to 'public' as $$
+declare r purchase_requests;
+begin
+  select * into r from purchase_requests where id = p_id for update;
+  if not found or not is_staff_of(r.venue_id) then raise exception 'not staff of this venue'; end if;
+  if r.status not in ('here','pending') then raise exception 'already decided'; end if;
+  update purchase_requests set status = 'cancelled', decided_by = auth.uid(), decided_at = now() where id = r.id;
+end $$;
+-- подтверждает только сам покупатель
+create or replace function answer_offer(p_id uuid, p_yes boolean, p_choice text default null) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare r purchase_requests; me uuid := auth.uid(); st uuid; pu purchases; v venues; old text;
+begin
+  select * into r from purchase_requests where id = p_id for update;
+  if not found or r.client_id is distinct from me then raise exception 'not your purchase'; end if;
+  if r.status <> 'pending' then raise exception 'already decided'; end if;
+  if r.created_at < now() - interval '14 days' then raise exception 'claim expired'; end if;
+  select * into v from venues where id = r.venue_id;
+  if p_yes then
+    select last_choice into old from profiles where id = me;
+    -- скидку дают у кассы: если подтвердили позже, приходят баллы
+    if r.asked_at < now() - interval '3 hours' then p_choice := 'points'; end if;
+    if p_choice in ('discount','points') then update profiles set last_choice = p_choice where id = me and last_choice <> p_choice; end if;
+    select user_id into st from venue_staff where venue_id = r.venue_id order by (user_id = r.staff_id) desc, (role = 'manager') desc limit 1;
+    perform set_config('app.uid', st::text, true);
+    pu := create_purchase(me, r.venue_id, r.amount);
+    perform set_config('app.uid', me::text, true);
+    if r.asked_at < now() - interval '3 hours' then update profiles set last_choice = old where id = me; end if;
+    update purchase_requests set status = 'confirmed', decided_by = me, decided_at = now(), purchase_id = pu.id where id = r.id;
+    perform notify(r.staff_id, 'ask_yes', jsonb_build_object('venue', v.name, 'amount', pu.amount, 'to_pay', pu.to_pay));
+    return jsonb_build_object('status', 'confirmed', 'amount', pu.amount, 'to_pay', pu.to_pay, 'discount', pu.discount_amount, 'points', pu.points);
+  end if;
+  update purchase_requests set status = 'rejected', decided_by = me, decided_at = now() where id = r.id;
+  perform notify(r.staff_id, 'ask_no', jsonb_build_object('venue', v.name, 'amount', r.amount));
+  return jsonb_build_object('status', 'rejected');
+end $$;
+create or replace function _asks(p_user uuid) returns jsonb language sql stable set search_path to 'public' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id',r.id,'status',r.status,'venue',v.name,'amount',r.amount,'late',r.asked_at < now() - interval '3 hours','disc',q.disc,'pts',q.pts,'mix',q.mix) order by r.created_at desc), '[]')
+    from purchase_requests r join venues v on v.id = r.venue_id left join lateral _quote(v.id, r.amount) q on r.status = 'pending'
+    where r.client_id = p_user and ((r.status = 'pending' and r.created_at > now() - interval '14 days') or (r.status = 'here' and r.created_at > now() - interval '20 minutes')) $$;
+create or replace function my_asks() returns jsonb language sql stable security definer set search_path to 'public' as $$ select _asks(auth.uid()) $$;
+-- очередь у кассы: кто стоит, кто думает, кто только что ответил
+create or replace function venue_queue(p_venue uuid) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+begin
+  if not is_staff_of(p_venue) then raise exception 'not staff of this venue'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id',r.id,'status',r.status,'client',p.display_name,'amount',r.amount,'at',r.created_at,'to_pay',u.to_pay,'pid',u.id,'mark',u.mark) order by (r.status = 'here') desc, r.created_at desc), '[]')
+    from purchase_requests r join profiles p on p.id = r.client_id left join purchases u on u.id = r.purchase_id
+    where r.venue_id = p_venue and ((r.status = 'here' and r.created_at > now() - interval '3 hours') or (r.status = 'pending' and r.created_at > now() - interval '14 days') or (r.status in ('confirmed','rejected') and r.staff_id = auth.uid() and r.decided_at > now() - interval '10 minutes')));
+end $$;
+
+-- вход без PIN
+create or replace function auth_register(p_phone text, p_name text, p_role text, p_lang text, p_password text default null, p_ref text default null, p_address text default null) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare d text := _norm(p_phone); rl text := case when p_role = 'venue_staff' then 'venue_staff' else 'client' end; u uuid := gen_random_uuid(); inv uuid;
+begin
+  if length(d) < 8 or length(d) > 15 then return jsonb_build_object('error','bad_phone'); end if;
+  if length(trim(coalesce(p_name,''))) = 0 then return jsonb_build_object('error','name'); end if;
+  if rl <> 'client' and (length(coalesce(p_password,'')) < 8 or octet_length(p_password) > 72) then return jsonb_build_object('error','weak_password'); end if;
+  if exists (select 1 from profiles where digits = d) then return jsonb_build_object('error','exists'); end if;
+  begin
+    insert into profiles(id, phone, role, language, display_name, address, consent_at)
+      values (u, '+' || d, rl, case when p_lang in ('hy','ru','en') then p_lang else 'hy' end, left(trim(p_name), 80), nullif(left(trim(coalesce(p_address,'')), 300), ''), now());
+  exception when unique_violation then return jsonb_build_object('error','exists'); end;
+  insert into auth_users(id, pass_hash) values (u, case when rl <> 'client' then crypt(p_password, gen_salt('bf', 8)) end);
+  if rl = 'client' then
+    select id into inv from profiles where qr_code = upper(trim(coalesce(p_ref,''))) and role = 'client';
+    if inv is not null and inv <> u then insert into referrals(inviter_id, invitee_id) values (inv, u) on conflict (invitee_id) do nothing; end if;
+  end if;
+  return _sess(u);
+end $$;
+drop function auth_register(text,text,text,text,text,text,text,text);
+create or replace function _link(p_user uuid, p_kind text, p_min int) returns text language plpgsql security definer set search_path to 'public' as $$
+declare c text := encode(gen_random_bytes(12), 'hex');
+begin
+  delete from links where user_id = p_user and kind = p_kind;
+  insert into links(code_hash, user_id, kind, expires_at) values (encode(digest(c,'sha256'),'hex'), p_user, p_kind, now() + make_interval(mins => p_min));
+  return c;
+end $$;
+-- телефон семьи: ссылка действует 15 минут, по ней могут войти несколько телефонов
+create or replace function link_make() returns text language plpgsql security definer set search_path to 'public' as $$
+begin
+  if not exists (select 1 from profiles where id = auth.uid() and role = 'client') then raise exception 'clients only'; end if;
+  return _link(auth.uid(), 'phone', 15);
+end $$;
+create or replace function owner_link(p_client uuid) returns text language plpgsql security definer set search_path to 'public' as $$
+begin
+  perform _must_owner();
+  if not exists (select 1 from profiles where id = p_client and role = 'client') then raise exception 'client not found'; end if;
+  insert into audit_log(actor, action, details) values (auth.uid(), 'owner_link', jsonb_build_object('user', p_client));
+  return _link(p_client, 'phone', 60);
+end $$;
+create or replace function auth_link(p_code text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare u uuid;
+begin
+  select user_id into u from links where code_hash = encode(digest(coalesce(p_code,''),'sha256'),'hex') and kind = 'phone' and expires_at > now();
+  if u is null then return jsonb_build_object('error','link_old'); end if;
+  return _sess(u);
+end $$;
+create or replace function drop_phones() returns jsonb language plpgsql security definer set search_path to 'public' as $$
+begin
+  if not exists (select 1 from profiles where id = auth.uid() and role = 'client') then raise exception 'clients only'; end if;
+  update auth_users set ver = ver + 1 where id = auth.uid(); delete from links where user_id = auth.uid(); delete from push_subs where user_id = auth.uid();
+  return _sess(auth.uid());
+end $$;
+-- номер: исправить можно, пока он не подтверждён
+create or replace function change_phone(p_phone text) returns text language plpgsql security definer set search_path to 'public' as $$
+declare d text := _norm(p_phone); p profiles;
+begin
+  select * into p from profiles where id = auth.uid() and role = 'client' for update;
+  if not found then raise exception 'clients only'; end if;
+  if p.phone_ok then raise exception 'phone confirmed'; end if;
+  if length(d) < 8 or length(d) > 15 then raise exception 'bad phone'; end if;
+  if exists (select 1 from profiles where digits = d and id <> p.id) then raise exception 'phone taken'; end if;
+  update profiles set phone = '+' || d where id = p.id;
+  insert into audit_log(actor, action, details) values (p.id, 'phone_changed', jsonb_build_object('from', p.digits, 'to', d));
+  return '+' || d;
+end $$;
+create or replace function tg_code() returns text language sql security definer set search_path to 'public' as $$ select 'c' || _link(auth.uid(), 'tg', 60) where auth.uid() is not null $$;
+create or replace function owner_confirm_phone(p_client uuid) returns void language plpgsql security definer set search_path to 'public' as $$
+begin
+  perform _must_owner(); update profiles set phone_ok = true where id = p_client and role = 'client';
+  insert into audit_log(actor, action, details) values (auth.uid(), 'phone_ok', jsonb_build_object('user', p_client));
+end $$;
+-- бот: человек открыл ссылку из приложения
+create or replace function svc_tg_start(p_code text, p_chat bigint) returns boolean language plpgsql security definer set search_path to 'public' as $$
+declare u uuid;
+begin
+  select user_id into u from links where code_hash = encode(digest(coalesce(p_code,''),'sha256'),'hex') and kind = 'tg' and expires_at > now();
+  if u is null then return false; end if;
+  insert into tg_start(chat, user_id) values (p_chat, u) on conflict (chat) do update set user_id = excluded.user_id, at = now();
+  return true;
+end $$;
+-- бот: прислан контакт, номер от самого Telegram. Если в приложении записан другой номер, исправляем
+create or replace function svc_tg_contact(p_phone text, p_chat bigint) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare d text := _norm(p_phone); p profiles; o profiles; old text;
+begin
+  select x.* into p from tg_start s join profiles x on x.id = s.user_id where s.chat = p_chat and s.at > now() - interval '1 hour' for update of x;
+  select * into o from profiles where digits = d and d <> '';
+  if p.id is null or p.id = o.id then
+    if o.id is null then return jsonb_build_object('r','none'); end if;
+    update profiles set tg_chat_id = p_chat, phone_ok = true where id = o.id; delete from tg_start where chat = p_chat;
+    return jsonb_build_object('r','ok','phone',o.phone);
+  end if;
+  if o.id is not null then return jsonb_build_object('r','taken','phone',o.phone); end if;
+  if p.phone_ok then return jsonb_build_object('r','other','phone',p.phone); end if;
+  old := p.phone; update profiles set phone = '+' || d, tg_chat_id = p_chat, phone_ok = true where id = p.id; delete from tg_start where chat = p_chat;
+  insert into audit_log(actor, action, details) values (p.id, 'phone_changed', jsonb_build_object('from', p.digits, 'to', d));
+  return jsonb_build_object('r','fixed','phone','+' || d,'old',old);
+end $$;
+create or replace function me() returns jsonb language sql stable security definer set search_path to 'public' as $$
+  select jsonb_build_object('profile', (select jsonb_build_object('id',id,'phone',phone,'role',role,'language',language,'last_choice',last_choice,'display_name',display_name,'qr_code',qr_code,'address',address,'tg',tg_chat_id is not null,'phone_ok',phone_ok) from profiles where id = auth.uid()),
+   'venues', coalesce((select jsonb_agg(to_jsonb(v) - 'owner_id' || jsonb_build_object('myRole', s.role) order by v.name) from venue_staff s join venues v on v.id = s.venue_id where s.user_id = auth.uid()), '[]'::jsonb)) $$;
+
+-- карта: важность места ставит владелец сети (0 слабо, 1 обычно, 2 заметно, 3 первым)
+create or replace function set_map_level(p_venue uuid, p_level int) returns void language plpgsql security definer set search_path to 'public' as $$
+begin
+  perform _must_owner(); if p_level is null or p_level not between 0 and 3 then raise exception 'bad value'; end if;
+  update venues set map_level = p_level where id = p_venue; if not found then raise exception 'no venue'; end if;
+end $$;
+create or replace function venue_pins() returns jsonb language sql stable security definer set search_path to 'public' as $$
+  select coalesce(jsonb_agg(jsonb_build_array(id, name, category, round(lat::numeric,5), round(lng::numeric,5), map_level)), '[]') from venues where status = 'active' and not paused and lat is not null and lng is not null $$;
+create or replace function owner_pins() returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+begin perform _must_owner(); return (select coalesce(jsonb_agg(jsonb_build_array(id, name, category, round(lat::numeric,5), round(lng::numeric,5), map_level, status, address)), '[]') from venues where lat is not null and lng is not null); end $$;
+create or replace function _card(v venues) returns jsonb language sql stable set search_path to 'public' as $$
+  select jsonb_build_object('id',v.id,'name',v.name,'category',v.category,'address',v.address,'offer',v.offer,'description',v.description,'photo_url',v.photo_url,'lat',v.lat,'lng',v.lng,'top',v.map_level = 3,'reviews',v.rating_n,'rating',case when v.rating_n > 0 then round(v.rating_sum::numeric / v.rating_n, 1) end,
+    'q', (select case when q.disc is not null then jsonb_build_object('disc',q.disc,'pts',q.pts,'mix',q.mix) end from _quote(v.id, 10000) q)) $$;
+-- без места: сначала важные. Рядом со мной: важные считаются ближе, но далёкие вперёд не лезут
+create or replace function venue_list(p_q text default null, p_cat text default null, p_lat double precision default null, p_lng double precision default null, p_off int default 0) returns jsonb language sql stable security definer set search_path to 'public' as $$
+  with f as (select v from venues v where v.status = 'active' and not v.paused and (coalesce(p_cat,'') = '' or v.category = p_cat)
+      and (coalesce(p_q,'') = '' or v.name ilike '%' || p_q || '%' or v.address ilike '%' || p_q || '%' or v.offer ilike '%' || p_q || '%')
+    order by case when p_lat is null then null when v.lat is null then 1e9 else ((v.lat - p_lat)^2 + ((v.lng - p_lng) * cos(radians(p_lat)))^2) * (array[4, 1, 0.25, 0.06])[v.map_level + 1] end nulls last, v.map_level desc, v.name, v.id
+    offset greatest(coalesce(p_off,0),0) limit 21)
+  select coalesce(jsonb_agg(_card(v)), '[]') from f $$;
+create or replace function client_home() returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare u uuid := auth.uid(); a bigint; tot bigint; r jsonb;
+begin
+  a := available_points(u);
+  select coalesce(sum(points),0) into tot from points_ledger where client_id = u and (expires_at is null or expires_at > now() or points < 0);
+  with p as (select x.*, v.name vn from purchases x join venues v on v.id = x.venue_id where x.client_id = u order by x.created_at desc limit 60)
+  select jsonb_build_object('bal', jsonb_build_object('total', tot, 'available', a, 'pending', greatest(tot - a, 0)),
+    'asks', _asks(u), 'purchases', coalesce((select jsonb_agg(jsonb_build_object('id',id,'amount',amount,'points',points,'discount_amount',discount_amount,'to_pay',to_pay,'status',status,'created_at',created_at,'points_available_at',points_available_at,'paid_at',case when paid_at is not null then 1 end,'venues',jsonb_build_object('name',vn),'rev',exists(select 1 from reviews w where w.purchase_id = p.id)) order by created_at desc) from p), '[]'),
+    'refunds', coalesce((select jsonb_agg(jsonb_build_object('id',f.id,'status',f.status,'purchases',jsonb_build_object('amount',x.amount,'points',x.points,'venues',jsonb_build_object('name',v.name)))) from purchases x join refunds f on f.purchase_id = x.id join venues v on v.id = x.venue_id where x.client_id = u and x.status = 'refund_requested' and f.status in ('waiting_client','under_review')), '[]'),
+    'orders', coalesce((select jsonb_agg(o order by o.created_at desc) from (select g.id, g.status, g.code, g.points_spent, g.created_at, jsonb_build_object('title', t.title) gifts, case when v.id is not null then jsonb_build_object('name',v.name,'address',v.address) end venues from gift_orders g join gifts t on t.id = g.gift_id left join venues v on v.id = g.venue_id where g.client_id = u order by g.created_at desc limit 20) o), '[]'),
+    'transfers', coalesce((select jsonb_agg(l order by l.created_at desc) from (select points, note, created_at from points_ledger where client_id = u and note in ('gift_in','gift_out') order by created_at desc limit 30) l), '[]'),
+    'next', (select jsonb_build_object('title',g.title,'price_points',g.price_points) from gifts g left join venues v on v.id = g.venue_id where g.active and g.price_points > a and (g.venue_id is null or (v.status = 'active' and not v.paused)) order by g.price_points limit 1),
+    'any_gift', exists(select 1 from gifts where active),
+    'set', (select jsonb_object_agg(key, value) from settings where key in ('first_bonus_points','first_bonus_min_amount'))) into r;
+  return r;
+end $$;
+CREATE OR REPLACE FUNCTION public.order_gift(p_gift uuid, p_delivery text)
+ RETURNS gift_orders
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare g gifts; avail bigint; o gift_orders; vn text;
+begin
+  perform 1 from profiles where id = auth.uid() and role = 'client' for update;
+  if not found then raise exception 'not allowed'; end if;
+  if not (select phone_ok from profiles where id = auth.uid()) then raise exception 'phone not confirmed'; end if;
+  select * into g from gifts where id = p_gift and active and stock > 0 for update;
+  if not found then raise exception 'gift unavailable'; end if;
+  if g.venue_id is null then
+    if p_delivery is null or length(trim(p_delivery)) < 5 then raise exception 'delivery address required'; end if;
+  else
+    select name into vn from venues where id = g.venue_id and status = 'active' and not paused;
+    if vn is null then raise exception 'gift unavailable'; end if;
+  end if;
+  avail := available_points(auth.uid());
+  if avail < g.price_points then raise exception 'not enough available points'; end if;
+  update gifts set stock = stock - 1 where id = g.id;
+  insert into points_ledger(client_id, kind, points) values (auth.uid(), 'spent', -g.price_points);
+  if g.venue_id is null then
+    insert into gift_orders(client_id, gift_id, points_spent, delivery) values (auth.uid(), g.id, g.price_points, trim(p_delivery)) returning * into o;
+  else
+    insert into gift_orders(client_id, gift_id, points_spent, status, venue_id, code) values (auth.uid(), g.id, g.price_points, 'ready', g.venue_id, 'G-' || upper(substr(replace(gen_random_uuid()::text,'-',''),1,8))) returning * into o;
+  end if;
+  insert into gift_order_costs(order_id, cost) values (o.id, coalesce((select cost from gift_costs where gift_id = g.id), 0));
+  return o;
+end $function$;
+create or replace function owner_clients(p_q text default null, p_off int default 0) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare rate numeric; d text := regexp_replace(coalesce(p_q,''), '\D', '', 'g');
+begin
+  perform _must_owner(); select value into rate from settings where key = 'points_per_dram';
+  return (select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name,'phone',c.phone,'ok',c.phone_ok,'n',k.n,'spent',k.s,'gifts_n',o.n,'gifts_points',o.s,'total',greatest(b.tot,0),'ready',greatest(least(available_points(c.id), b.tot),0),'drams',ceil(greatest(b.tot,0)/rate)) order by c.created_at desc, c.id), '[]') from (
+      select id, display_name, phone, phone_ok, created_at from profiles where role = 'client' and (coalesce(p_q,'') = '' or display_name ilike '%' || p_q || '%' or (length(d) >= 4 and digits like '%' || d || '%')) order by created_at desc, id offset greatest(coalesce(p_off,0),0) limit 21) c
+    cross join lateral (select coalesce(sum(points),0) tot from points_ledger where client_id = c.id and (expires_at is null or expires_at > now() or points < 0)) b
+    cross join lateral (select count(*) n, coalesce(sum(amount),0) s from purchases where client_id = c.id and status <> 'refunded') k
+    cross join lateral (select count(*) n, coalesce(sum(points_spent),0) s from gift_orders where client_id = c.id and status <> 'cancelled') o);
+end $$;
+create or replace function svc_cron(p_daily boolean) returns void language plpgsql security definer set search_path to 'public' as $$
+begin
+  perform process_refund_timeouts();
+  if p_daily then
+    perform auto_invoices();
+    update purchase_requests set status = 'expired', decided_at = now() where (status = 'pending' and created_at < now() - interval '15 days') or (status = 'here' and created_at < now() - interval '1 day');
+    delete from links where expires_at < now(); delete from tg_start where at < now() - interval '1 day';
+    delete from notifications where created_at < now() - interval '90 days';
+    delete from login_codes where sent_at < now() - interval '2 days'; delete from reset_codes where expires_at < now() - interval '2 days';
+    delete from support_msgs where created_at < now() - interval '90 days';
+    delete from audit_log where created_at < now() - interval '2 years';
+  end if;
+end $$;
+create or replace function venue_home(p_venue uuid) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare mg boolean := is_manager_of(p_venue);
+begin
+  if not is_staff_of(p_venue) then raise exception 'not staff of this venue'; end if;
+  return jsonb_build_object('v', (select to_jsonb(v) - 'owner_id' from venues v where id = p_venue), 'vp', venue_purchases(p_venue),
+    'claims', venue_queue(p_venue),
+    'inv', case when mg then (select coalesce(jsonb_agg(i order by i.created_at desc), '[]') from (select * from invoices where venue_id = p_venue order by created_at desc limit 12) i) else '[]' end,
+    'staff', case when mg then (select coalesce(jsonb_agg(jsonb_build_object('user_id',s.user_id,'role',s.role,'profiles',jsonb_build_object('display_name',p.display_name,'phone',p.phone))), '[]') from venue_staff s join profiles p on p.id = s.user_id where s.venue_id = p_venue) else '[]' end);
+end $$;
+delete from api_fns where name in ('claim_purchase','decide_claim','create_purchase','auth_pin','set_my_pin','owner_reset_pin');
+insert into api_fns(name, lvl) values ('auth_link','anon'),('venue_checkin','user'),('offer_purchase','user'),('cancel_offer','user'),('answer_offer','user'),('my_asks','user'),('venue_queue','user'),('link_make','user'),('owner_link','user'),('drop_phones','user'),('change_phone','user'),('tg_code','user'),('owner_confirm_phone','user'),('set_map_level','user'),('owner_pins','user'),('svc_tg_start','svc'),('svc_tg_contact','svc');
+revoke all on links, tg_start from public;
+revoke execute on all functions in schema public from public;

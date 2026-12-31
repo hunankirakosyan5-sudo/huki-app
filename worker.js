@@ -38,7 +38,7 @@ async function readToken(env, req) {
   const t = (req.headers.get('authorization') || '').replace(/^Bearer /, ''), a = t.split('.');
   if (a.length !== 4 || !/^[0-9a-f-]{36}$/.test(a[0]) || !(Number(a[2]) > Date.now() / 1000)) return null;
   let ok = false; try { ok = await crypto.subtle.verify('HMAC', await mac(env), unb64u(a[3]), enc.encode(a.slice(0, 3).join('.'))); } catch (e) { if (/auth_key/.test(e.message)) throw e; }
-  return ok ? { uid: a[0], ver: Number(a[1]) } : null;
+  return ok ? { uid: a[0], ver: Number(a[1]), exp: Number(a[2]) } : null;
 }
 
 // ---------- сигналы на телефон (Web Push без текста, текст берёт приложение) ----------
@@ -90,11 +90,15 @@ async function telegram(env, req) {
   }
   if (m.contact) {
     if (!m.from || m.contact.user_id !== m.from.id) return say('Ուղարկեք հենց ձեր կոնտակտը ներքևի կոճակով։ / Отправьте именно свой контакт кнопкой ниже.');
-    const ok = (await svc(env, 'svc_tg_link', { p_phone: m.contact.phone_number, p_chat: chat })).d;
-    return say(ok ? '✅ Պատրաստ է։ Մուտքի կոդերը կգան այստեղ։ / ✅ Готово! Теперь коды для входа будут приходить сюда.' : 'Այս համարը գրանցված չէ HuKi Joy-ում։ Սկզբում գրանցվեք հավելվածում։ / Этот номер не зарегистрирован в HuKi Joy. Сначала зарегистрируйтесь в приложении, потом вернитесь сюда.', { reply_markup: { remove_keyboard: true } });
+    const c = (await svc(env, 'svc_tg_contact', { p_phone: m.contact.phone_number, p_chat: chat })).d || {}, rm = { reply_markup: { remove_keyboard: true } };
+    if (c.r === 'ok') return say(`✅ ${c.phone}\n\nՀամարը հաստատված է։ Վերադարձեք HuKi Joy։\n\nНомер подтверждён. Вернитесь в HuKi Joy.`, rm);
+    if (c.r === 'fixed') return say(`✅ ${c.phone}\n\nՀամարը հաստատված է։ Հավելվածում գրված էր ${c.old}, ուղղեցինք։\n\nНомер подтверждён. В приложении был записан ${c.old}, мы исправили.`, rm);
+    if (c.r === 'taken') return say(`⚠️ ${c.phone}\n\nԱյս համարով արդեն կա մեկ այլ հաշիվ։ Գրեք մեզ այստեղ, կօգնենք։\n\nНа этот номер уже есть другой счёт. Напишите нам здесь, поможем.`, rm);
+    if (c.r === 'other') return say(`ℹ️ Հաշիվն արդեն հաստատված է ${c.phone} համարով։\n\nСчёт уже подтверждён номером ${c.phone}.`, rm);
+    return say('Այս համարը գրանցված չէ HuKi Joy-ում։ Սկզբում գրանցվեք՝ hukijoy.com\n\nЭтот номер не зарегистрирован в HuKi Joy. Сначала зарегистрируйтесь: hukijoy.com', rm);
   }
   if (text.startsWith('/start')) {
-    const help = text.includes('help');
+    const help = text.includes('help'), lc = text.match(/^\/start c([0-9a-f]{24})$/); if (lc) await svc(env, 'svc_tg_start', { p_code: lc[1], p_chat: chat });
     return say(help ? 'HuKi Joy. Գրեք ձեր հարցը մեկ հաղորդագրությամբ, կպատասխանենք այստեղ։\n\nНапишите ваш вопрос одним сообщением, мы ответим здесь.' : 'HuKi Joy. Սեղմեք կոճակը՝ համարը հաստատելու և մուտքի կոդեր ստանալու համար, կամ պարզապես գրեք ձեր հարցը։\n\nНажмите кнопку, чтобы подтвердить номер и получать коды входа. Или просто напишите вопрос.', { reply_markup: help ? { remove_keyboard: true } : KB });
   }
   if (!S.support_chat_id) return say('Աջակցությունը դեռ միացվում է։ Գրեք ավելի ուշ։ / Поддержка пока подключается. Напишите позже.');
@@ -110,7 +114,7 @@ async function telegram(env, req) {
 }
 
 // ---------- запросы приложения ----------
-const LOGIN = { auth_register: 1, auth_password: 1, auth_pin: 1, auth_code_verify: 1, auth_reset: 1, change_password: 1 };
+const LOGIN = { auth_register: 1, auth_password: 1, auth_link: 1, drop_phones: 1, auth_code_verify: 1, auth_reset: 1, change_password: 1 };
 let pins = null, pinsAt = 0;
 async function rpc(env, ctx, req, fn) {
   if (Number(req.headers.get('content-length') || 0) > 900000) return J({ error: 'too big' }, 413);
@@ -126,9 +130,11 @@ async function rpc(env, ctx, req, fn) {
       const t = await tg(S, 'sendMessage', { chat_id: r.chat, text: `HuKi Joy: ${r.code}\n\nՄուտքի կոդ։ Ոչ մեկին մի ասեք։ / Код для входа. Никому не сообщайте.` });
       return J({ d: t.ok ? { ok: true } : { error: 'send_failed' } });
     }
-    const r = await callApi(env, await readToken(env, req), fn, args);
+    const who = await readToken(env, req), r = await callApi(env, who, fn, args);
     if (r.p) ctx.waitUntil(push(env, r.p));
     if (LOGIN[fn] && r.d && r.d.uid) return J({ d: { token: await makeToken(env, r.d) } });
+    // вход продлевается сам: кто пользуется, тот не выходит
+    if (fn === 'me' && who && r.d && r.d.profile && who.exp - Date.now() / 1000 < 150 * 86400) return J({ d: r.d, t: await makeToken(env, who) });
     return J({ d: r.d === undefined ? null : r.d });
   } catch (e) {
     const m = String(e.message || e);
