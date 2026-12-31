@@ -2441,3 +2441,70 @@ revoke execute on function _pass_bad(text,text,text), auth_register(text,text,te
 do $do$ declare f text := pg_get_functiondef('order_gift'::regproc); a text := $a$  if not (select phone_ok from profiles where id = auth.uid()) then raise exception 'phone not confirmed'; end if;$a$;
 begin if position(a in f) = 0 then raise exception 'order_gift'; end if; execute replace(f, a, ''); end $do$;
 delete from api_fns where name = 'owner_confirm_phone';
+
+-- ===== v111: клиенту нужны только номер и пароль, имя спрашиваем при доставке; пароль восстанавливается сам через Telegram =====
+alter table tg_start alter column user_id drop not null;
+alter table tg_start add column mode text;
+create or replace function _who(p_name text, p_digits text) returns text language sql immutable as $$ select coalesce(nullif(trim(p_name),''), '№ …' || right(p_digits,4)) $$;
+do $do$ declare f text; r record; n int;
+begin
+  for r in select * from (values
+    ('auth_register', $a$if length(trim(coalesce(p_name,''))) = 0 then$a$, $a$if rl <> 'client' and length(trim(coalesce(p_name,''))) = 0 then$a$),
+    ('auth_register', $a$left(trim(p_name), 80)$a$, $a$nullif(left(trim(coalesce(p_name,'')), 80), '')$a$),
+    ('venue_checkin', $a$coalesce(c.display_name,'')$a$, $a$_who(c.display_name, c.digits)$a$),
+    ('venue_queue', $a$'client',p.display_name$a$, $a$'client',_who(p.display_name, p.digits)$a$),
+    ('lookup_client', $a$select p.id, p.display_name, p.last_choice$a$, $a$select p.id, _who(p.display_name, p.digits), p.last_choice$a$),
+    ('gift_by_code', $a$select g.title, p.display_name, o.status$a$, $a$select g.title, _who(p.display_name, p.digits), o.status$a$),
+    ('transfer_points', $a$coalesce(me.display_name, me.phone)$a$, $a$_who(me.display_name, me.digits)$a$),
+    ('owner_purchases', $a$'client',c.display_name$a$, $a$'client',_who(c.display_name, c.digits)$a$),
+    ('auth_code_make', $a$role = 'client'$a$, $a$role <> 'owner'$a$),
+    ('auth_code_verify', $a$role = 'client'$a$, $a$role <> 'owner'$a$),
+    ('auth_code_verify', $a$  return _sess(u);$a$, $a$  update auth_users set fails = 0, locked_until = null where id = u;
+  return _sess(u);$a$)) x(fn, a, b)
+  loop
+    f := pg_get_functiondef(r.fn::regproc); n := (length(f) - length(replace(f, r.a, ''))) / length(r.a);
+    if n <> 1 then raise exception 'правка % не подошла: %', r.fn, n; end if;
+    execute replace(f, r.a, r.b);
+  end loop;
+  -- имя нужно только для доставки
+  f := pg_get_functiondef('order_gift'::regproc);
+  if position($a$raise exception 'delivery address required'; end if;$a$ in f) = 0 or position('p_delivery text)' in f) = 0 then raise exception 'order_gift'; end if;
+  f := replace(f, 'p_delivery text)', 'p_delivery text, p_name text DEFAULT NULL::text)');
+  f := replace(f, $a$raise exception 'delivery address required'; end if;$a$, $a$raise exception 'delivery address required'; end if;
+    if length(trim(coalesce(p_name,''))) > 0 then update profiles set display_name = left(trim(p_name), 80) where id = auth.uid(); end if;
+    if not exists (select 1 from profiles where id = auth.uid() and length(trim(coalesce(display_name,''))) > 1) then raise exception 'name required'; end if;$a$);
+  drop function order_gift(uuid, text); execute f;
+end $do$;
+create or replace function set_my_name(p_name text) returns void language plpgsql security definer set search_path to 'public' as $$
+begin update profiles set display_name = nullif(left(trim(coalesce(p_name,'')), 80), '') where id = auth.uid() and role = 'client'; if not found then raise exception 'clients only'; end if; end $$;
+-- бот: человек забыл пароль. Уже привязан → код сразу; нет → запомнить и попросить контакт
+create or replace function svc_tg_forgot(p_chat bigint) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare p profiles;
+begin
+  select * into p from profiles where tg_chat_id = p_chat and role <> 'owner' order by created_at desc limit 1;
+  if found then return auth_code_make(p.phone) || jsonb_build_object('phone', p.phone); end if;
+  insert into tg_start(chat, user_id, mode) values (p_chat, null, 'reset') on conflict (chat) do update set user_id = null, mode = 'reset', at = now();
+  return jsonb_build_object('ask', true);
+end $$;
+do $do$ declare f text := pg_get_functiondef('svc_tg_contact'::regproc); a text;
+begin
+  a := $a$    update profiles set tg_chat_id = p_chat, phone_ok = true where id = o.id; delete from tg_start where chat = p_chat;
+    return jsonb_build_object('r','ok','phone',o.phone);$a$;
+  if position(a in f) = 0 then raise exception 'svc_tg_contact'; end if;
+  execute replace(f, a, $b$    update profiles set tg_chat_id = null where tg_chat_id = p_chat and id <> o.id;
+    update profiles set tg_chat_id = p_chat, phone_ok = true where id = o.id;
+    if o.role <> 'owner' and exists (select 1 from tg_start where chat = p_chat and mode = 'reset' and at > now() - interval '1 hour') then
+      delete from tg_start where chat = p_chat; return auth_code_make(o.phone) || jsonb_build_object('r','code','phone',o.phone); end if;
+    delete from tg_start where chat = p_chat;
+    return jsonb_build_object('r','ok','phone',o.phone);$b$);
+end $do$;
+create or replace function svc_tg_start(p_code text, p_chat bigint) returns boolean language plpgsql security definer set search_path to 'public' as $$
+declare u uuid;
+begin
+  select user_id into u from links where code_hash = encode(digest(coalesce(p_code,''),'sha256'),'hex') and kind = 'tg' and expires_at > now();
+  if u is null then return false; end if;
+  insert into tg_start(chat, user_id) values (p_chat, u) on conflict (chat) do update set user_id = excluded.user_id, mode = null, at = now();
+  return true;
+end $$;
+insert into api_fns(name, lvl) values ('set_my_name','user'),('svc_tg_forgot','svc');
+revoke execute on all functions in schema public from public;

@@ -68,6 +68,8 @@ async function push(env, users) {
 // ---------- Telegram ----------
 async function tg(S, method, body) { try { const r = await fetch(`https://api.telegram.org/bot${S.bot_token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return await r.json(); } catch (e) { return { ok: false }; } }
 const KB = { keyboard: [[{ text: '📱 Հաստատել համարը / Подтвердить номер', request_contact: true }]], resize_keyboard: true, one_time_keyboard: true };
+const codeText = (c) => c.code ? `${c.phone}\n\nՁեր կոդը / Ваш код:\n${c.code}\n\nԳրեք այն HuKi Joy-ում։ Գործում է 10 րոպե։ Ոչ մեկին մի ասեք։\nВпишите его в HuKi Joy. Действует 10 минут. Никому не сообщайте.`
+  : c.error === 'wait' ? 'Կոդն արդեն ուղարկված է վերևում։ Նորը՝ մեկ րոպեից։\n\nКод уже отправлен выше. Новый можно через минуту.' : 'Չափազանց շատ փորձեր։ Փորձեք մեկ ժամից։\n\nСлишком много попыток. Попробуйте через час.';
 async function telegram(env, req) {
   const S = await secrets(env);
   if (!S.bot_token || !S.bot_webhook_secret || req.headers.get('x-telegram-bot-api-secret-token') !== S.bot_webhook_secret) return new Response('forbidden', { status: 403 });
@@ -91,6 +93,7 @@ async function telegram(env, req) {
   if (m.contact) {
     if (!m.from || m.contact.user_id !== m.from.id) return say('Ուղարկեք հենց ձեր կոնտակտը ներքևի կոճակով։ / Отправьте именно свой контакт кнопкой ниже.');
     const c = (await svc(env, 'svc_tg_contact', { p_phone: m.contact.phone_number, p_chat: chat })).d || {}, rm = { reply_markup: { remove_keyboard: true } };
+    if (c.r === 'code') return say(codeText(c), rm);
     if (c.r === 'ok') return say(`✅ ${c.phone}\n\nՀամարը հաստատված է։ Վերադարձեք HuKi Joy։\n\nНомер подтверждён. Вернитесь в HuKi Joy.`, rm);
     if (c.r === 'fixed') return say(`✅ ${c.phone}\n\nՀամարը հաստատված է։ Հավելվածում գրված էր ${c.old}, ուղղեցինք։\n\nНомер подтверждён. В приложении был записан ${c.old}, мы исправили.`, rm);
     if (c.r === 'taken') return say(`⚠️ ${c.phone}\n\nԱյս համարով արդեն կա մեկ այլ հաշիվ։ Գրեք մեզ այստեղ, կօգնենք։\n\nНа этот номер уже есть другой счёт. Напишите нам здесь, поможем.`, rm);
@@ -98,6 +101,11 @@ async function telegram(env, req) {
     return say('Այս համարը գրանցված չէ HuKi Joy-ում։ Սկզբում գրանցվեք՝ hukijoy.com\n\nЭтот номер не зарегистрирован в HuKi Joy. Сначала зарегистрируйтесь: hukijoy.com', rm);
   }
   if (text.startsWith('/start')) {
+    if (/^\/start (reset|login)$/.test(text)) {
+      const f = (await svc(env, 'svc_tg_forgot', { p_chat: chat })).d || {};
+      if (f.ask) return say('Մոռացե՞լ եք գաղտնաբառը։ Սեղմեք ներքևի կոճակը, և կոդն անմիջապես կգա այստեղ։\n\nЗабыли пароль? Нажмите кнопку ниже, и код сразу придёт сюда.', KB);
+      return say(codeText(f));
+    }
     const help = text.includes('help'), lc = text.match(/^\/start c([0-9a-f]{24})$/); if (lc) await svc(env, 'svc_tg_start', { p_code: lc[1], p_chat: chat });
     return say(help ? 'HuKi Joy. Գրեք ձեր հարցը մեկ հաղորդագրությամբ, կպատասխանենք այստեղ։\n\nНапишите ваш вопрос одним сообщением, мы ответим здесь.' : 'HuKi Joy. Սեղմեք կոճակը՝ համարը հաստատելու և մուտքի կոդեր ստանալու համար, կամ պարզապես գրեք ձեր հարցը։\n\nНажмите кнопку, чтобы подтвердить номер и получать коды входа. Или просто напишите вопрос.', { reply_markup: help ? { remove_keyboard: true } : KB });
   }
