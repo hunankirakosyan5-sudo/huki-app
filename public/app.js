@@ -1,5 +1,5 @@
 // HuKi Joy: клиентское приложение (вход, клиент, заведение, владелец сети)
-// пропуск входа хранится на телефоне; пароль и PIN не хранятся нигде
+// пропуск входа хранится на телефоне; пароль не хранится нигде
 var TK = {
   get: function () { try { return localStorage.getItem('huki_tk') || sessionStorage.getItem('huki_tk') || ''; } catch (e) { return TK.m || ''; } },
   set: function (v) { TK.m = v; try { TK.clear(); (localStorage.getItem('huki_keep') === '0' ? sessionStorage : localStorage).setItem('huki_tk', v); } catch (e) {} TK.m = v; },
@@ -13,13 +13,14 @@ var sb = { rpc: async function (fn, args) {
     res = await fetch(API_BASE + fn, { method: 'POST', headers: h, body: JSON.stringify(args || {}) }); j = await res.json();
   } catch (e) { return { data: null, error: { message: 'net' } }; }
   if (res.status === 401 && S.user) { TK.clear(); S.user = null; S.profile = null; S.myVenues = []; S.data = {}; S.lists = {}; render(); }
+  if (j.t) { TK.set(j.t); try { var dv = JSON.parse(localStorage.getItem('huki_dev') || 'null'); if (dv && S.profile && S.profile.role === 'client') localStorage.setItem('huki_dev', JSON.stringify({ d: dv.d, t: j.t })); } catch (e) {} }
   return j.error ? { data: null, error: { message: j.error } } : { data: j.d, error: null };
 } };
 function togglePass(b) { var i = document.getElementById('f_pass'); if (!i) return; var show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? '🙈' : '👁'; }
 function setKeep() { var c = document.getElementById('f_keep'); try { localStorage.setItem('huki_keep', c && !c.checked ? '0' : '1'); } catch (e) {} }
 
 var S = { lang: 'ru', user: null, profile: null, myVenues: [], tab: 'home', authMode: 'login', regRole: 'client',
-  data: {}, lists: {}, scan: null, venueId: null, lastPurchase: null, qrArmed: false };
+  data: {}, lists: {}, scan: null, venueId: null, qrArmed: false };
 try { S.lang = localStorage.getItem('huki_lang') || (navigator.language || '').slice(0, 2) !== 'ru' ? 'hy' : 'ru'; var sl = localStorage.getItem('huki_lang'); if (sl) S.lang = sl; } catch (e) {}
 
 var app = document.getElementById('app');
@@ -38,7 +39,7 @@ function toast(msg, bad) {
 }
 function errText(e) {
   var m = (e && e.message) || String(e);
-  var map = { 'not enough available points': t('not_enough'), 'nothing to invoice': t('no_debt'), 'no percent rule': t('vp_need'), 'gift code not found': t('gift_code_bad'), 'gift already used': t('gift_used'), 'gift unavailable': t('out_of_stock'), 'return period is over': t('refund_late'),
+  var map = { 'already pending': t('claim_err_already'), 'already decided': t('ask_gone'), 'claim expired': t('ask_gone'), 'bad amount': t('claim_err_amount'), 'phone not confirmed': t('ph_need'), 'phone taken': t('exists'), 'phone confirmed': t('ph_ok'), 'bad phone': t('bad_phone'), 'not enough available points': t('not_enough'), 'nothing to invoice': t('no_debt'), 'no percent rule': t('vp_need'), 'gift code not found': t('gift_code_bad'), 'gift already used': t('gift_used'), 'gift unavailable': t('out_of_stock'), 'return period is over': t('refund_late'),
     'client not found': t('client_not_found'), 'venue not active': t('pending_venue'), 'venue paused': t('venue_paused_msg'), 'purchase refunded': t('error') };
   return map[m] || (m === 'net' ? t('no_net') : /[А-Яа-яԱ-ֆ]/.test(m) ? m : t('failed'));
 }
@@ -64,7 +65,7 @@ function topbar() {
 // ---------- запуск и вход ----------
 async function init() {
   if (TK.get()) { S.user = { id: 'me' }; await loadProfile(); if (!S.profile) { if (!TK.get()) S.user = null; else { app.innerHTML = '<div class="card center"><p>' + t('no_net') + '</p><button class="btn" onclick="location.reload()">' + t('retry') + '</button></div>'; return; } } }
-  startPolling(); render();
+  if (LINK) await useLink(); startPolling(); render();
 }
 async function loadProfile() {
   var r = await sb.rpc('me'); if (r.error || !r.data || !r.data.profile) { S.profile = null; return; }
@@ -90,7 +91,7 @@ async function doLogin() {
     if (!k.data) return toast(t('no_such_phone'), true);
     if (k.data === 'staff') { S.loginKind = 'staff'; S.loginPhone = ph; return render(); }
     try { var c = JSON.parse(localStorage.getItem('huki_dev') || 'null'); if (c && c.d === normPhone(ph)) { TK.set(c.t); S.user = { id: 'me' }; await loadProfile(); if (S.profile) return render(); TK.clear(); S.user = null; } } catch (e) {}
-    S.loginKind = 'pin'; S.loginPhone = ph; S.codeSent = false; S.noTg = false; return render();
+    S.loginKind = 'code'; S.loginPhone = ph; S.codeSent = false; S.noTg = false; return render();
   }
   setKeep(); var r = await sb.rpc('auth_password', { p_phone: ph, p_password: pe.value });
   if (r.data && r.data.error) return toast(t(r.data.error === 'too_many' ? 'pin_err_pin_locked' : 'bad_login'), true);
@@ -101,12 +102,12 @@ async function doRegister() {
   if (!nm) return toast(t('name'), true);
   if (normPhone(ph).length < 8) return toast(t('bad_phone'), true);
   if (isOwner && pw.length < 8) return toast(t('weak_password'), true);
-  var pin = isOwner ? '' : val('f_pin'); if (!isOwner && pinWeak(pin)) return toast(t('weak_pin'), true);
   if (S.regBusy) return; S.regBusy = true;
   if (isOwner) setKeep(); else try { localStorage.setItem('huki_keep', '1'); } catch (e) {}
   var a = { p_phone: ph, p_name: nm, p_role: isOwner ? 'venue_staff' : 'client', p_lang: S.lang };
-  if (isOwner) a.p_password = pw; else { a.p_pin = pin; if (getRef()) a.p_ref = getRef(); if (val('f_addr0')) a.p_address = val('f_addr0'); }
+  if (isOwner) a.p_password = pw; else { if (getRef()) a.p_ref = getRef(); if (val('f_addr0')) a.p_address = val('f_addr0'); }
   var r = await sb.rpc('auth_register', a); S.regBusy = false;
+  if (r.data && r.data.error === 'exists' && !isOwner) { S.authMode = 'login'; toast(t('exists')); render(); document.getElementById('f_phone').value = ph; return doLogin(); }
   if (r.data && r.data.error) return toast(t(r.data.error), true);
   if (await enter(r, ph)) { try { localStorage.removeItem('huki_ref'); } catch (e) {} }
 }
@@ -129,29 +130,57 @@ async function verifyCode() {
   if (r.data && r.data.error) return toast(codeErr(r.data.error), true);
   await enter(r, S.loginPhone);
 }
-function pinWeak(p) { return !/^[0-9]{4}$/.test(p) || /^([0-9])\1{3}$/.test(p) || p === '1234' || p === '4321'; }
-function pinInput(id) { return '<input id="' + id + '" type="password" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="••••" style="text-align:center;font-size:24px;letter-spacing:10px">'; }
-function pinScreen() {
-  return topbar() + '<div class="center"><h1>' + t('app') + '</h1></div><div class="card pop"><h3>' + t('pin_title') + '</h3><p class="mute">' + esc(S.loginPhone || '') + '</p>' + pinInput('f_pin') +
-    '<button class="btn" onclick="doPin()">' + t('login') + '</button>' +
-    '<p class="center"><a href="#" onclick="S.loginKind=\'code\';render();return false" style="color:var(--violet);font-weight:800">' + t('pin_forgot') + '</a></p>' +
-    '<p class="center"><a href="#" onclick="S.loginKind=null;render();return false" style="color:var(--violet);font-weight:800">← ' + t('back') + '</a></p></div>';
+// ---------- семья: много телефонов, один счёт ----------
+var LINK = (function () { try { var c = new URLSearchParams(location.search).get('l'); if (c) history.replaceState(null, '', location.pathname); return c || ''; } catch (e) { return ''; } })();
+async function useLink() {
+  var c = LINK; LINK = '';
+  if (S.profile && S.profile.role !== 'client') return toast(t('fam_staff'), true);
+  if (S.profile) { S.pendingLink = c; setTimeout(function () { modal('<h3>' + t('fam_switch') + '</h3><p class="mute">' + t('fam_switch_h', { n: esc(S.profile.display_name || ''), p: fmtPhone(S.profile.phone) }) + '</p><button class="btn" onclick="closeModal();enterLink(S.pendingLink)">' + t('confirm') + '</button><button class="btn alt" onclick="closeModal()">' + t('cancel') + '</button>'); }, 300); return; }
+  await enterLink(c);
 }
-async function doPin() {
-  var pin = val('f_pin'); if (pin.length !== 4 || S.pinBusy) return pin.length !== 4 ? toast(t('pin_hint'), true) : null;
-  S.pinBusy = true; var r = await sb.rpc('auth_pin', { p_phone: S.loginPhone, p_pin: pin }), e = r.data && r.data.error; S.pinBusy = false;
-  if (e) { if (e === 'no_pin') { S.loginKind = 'code'; toast(t('pin_none'), true); return render(); } var k = 'pin_err_' + e; return toast(t(k) !== k ? t(k) : t('failed'), true); }
-  await enter(r, S.loginPhone);
+async function enterLink(c) {
+  try { localStorage.setItem('huki_keep', '1'); } catch (e) {}
+  var r = await sb.rpc('auth_link', { p_code: c }); if (r.data && r.data.error) return toast(t('link_old'), true);
+  if (await enter(r)) { try { localStorage.setItem('huki_dev', JSON.stringify({ d: normPhone(S.profile.phone), t: TK.get() })); } catch (e) {} toast(t('fam_in', { n: S.profile.display_name || '' })); }
 }
-async function savePin() {
-  var p = val('np_pin'); if (pinWeak(p)) return toast(t('weak_pin'), true);
-  var r = await sb.rpc('set_my_pin', { p_pin: p }); if (r.error) return toast(t('failed'), true);
-  document.getElementById('np_pin').value = ''; toast(t('pin_saved'));
+function linkBox(url, hint) {
+  S.linkUrl = url; closeModal();
+  modal('<div class="center"><h3>' + t('fam_btn') + '</h3><p>' + hint + '</p><div id="lqr"></div><button class="btn" onclick="sendLink()">📤 ' + t('fam_send') + '</button><p class="mute">⚠️ ' + t('fam_warn') + '</p><button class="btn alt" onclick="closeModal()">' + t('close') + '</button></div>');
+  if (window.qrcode) { var q = qrcode(0, 'M'); q.addData(url); q.make(); document.getElementById('lqr').innerHTML = q.createSvgTag(5, 0); }
 }
-async function ownerResetPin() {
-  var ph = val('op_phone'), p = val('op_pin'); if (normPhone(ph).length < 8) return toast(t('bad_phone'), true); if (pinWeak(p)) return toast(t('weak_pin'), true);
-  var r = await sb.rpc('owner_reset_pin', { p_phone: ph, p_pin: p }); if (r.error) return toast(t('pg_err_who'), true);
-  document.getElementById('op_pin').value = ''; toast(t('pin_saved'));
+async function famLink() { var r = await sb.rpc('link_make'); if (r.error) return toast(errText(r.error), true); linkBox(appBase() + '?l=' + r.data, t('fam_scan')); }
+async function ownerLink(id) { var r = await sb.rpc('owner_link', { p_client: id }); if (r.error) return toast(errText(r.error), true); linkBox(appBase() + '?l=' + r.data, t('ol_link_h')); }
+async function sendLink() { try { if (navigator.share) return await navigator.share({ text: 'HuKi Joy', url: S.linkUrl }); } catch (e) { if (e && e.name === 'AbortError') return; } try { await navigator.clipboard.writeText(S.linkUrl); toast(t('share_copied')); } catch (e) { toast(S.linkUrl); } }
+async function dropPhones() {
+  if (!S.dropArmed) { S.dropArmed = true; toast(t('fam_drop_sure')); return render(); }
+  S.dropArmed = false; var r = await sb.rpc('drop_phones'); if (r.error || !r.data.token) return toast(t('failed'), true);
+  TK.set(r.data.token); try { localStorage.setItem('huki_dev', JSON.stringify({ d: normPhone(S.profile.phone), t: r.data.token })); } catch (e) {} syncPush(); toast(t('fam_dropped')); render();
+}
+function famCard() {
+  return '<div class="card"><h3>👨‍👩‍👧 ' + t('fam_title') + '</h3><p class="mute">' + t('fam_hint') + '</p><button class="btn" onclick="famLink()">➕ ' + t('fam_btn') + '</button><button class="btn sm alt" onclick="dropPhones()">' + t(S.dropArmed ? 'fam_drop_yes' : 'fam_drop') + '</button></div>';
+}
+// ---------- свой номер всегда на виду ----------
+function fmtPhone(p) { var d = digits(p); return /^374\d{8}$/.test(d) ? '+374 ' + d.slice(3, 5) + ' ' + d.slice(5, 8) + ' ' + d.slice(8) : (p || ''); }
+function phoneCard() {
+  var p = S.profile, h = '<div class="card"' + (p.phone_ok ? '' : ' style="border:2px solid var(--sun)"') + '><div class="mute">' + t('ph_mine') + '</div><div style="font-size:24px;font-weight:900">📞 ' + esc(fmtPhone(p.phone)) + '</div>';
+  if (p.phone_ok) return h + '<span class="pill ok">✓ ' + t('ph_ok') + '</span></div>';
+  return h + '<p>' + t('ph_check') + '</p><button class="btn sm mint" onclick="confirmPhone()">✅ ' + t('ph_yes') + '</button> <button class="btn sm alt" onclick="fixPhone()">✏️ ' + t('ph_fix') + '</button></div>';
+}
+function fixPhone() { modal('<h3>' + t('ph_fix') + '</h3><label>' + t('phone') + '</label><input id="nph" type="tel" inputmode="tel" value="' + esc(S.profile.phone || '') + '"><button class="btn" onclick="savePhone()">' + t('save') + '</button><button class="btn alt" onclick="closeModal()">' + t('cancel') + '</button>'); }
+async function savePhone() {
+  var n = val('nph'); if (normPhone(n).length < 8) return toast(t('bad_phone'), true);
+  var r = await sb.rpc('change_phone', { p_phone: n }); if (r.error) return toast(errText(r.error), true);
+  S.profile.phone = r.data; try { localStorage.setItem('huki_dev', JSON.stringify({ d: normPhone(r.data), t: TK.get() })); } catch (e) {}
+  closeModal(); toast(t('saved')); render();
+}
+async function confirmPhone() {
+  if (!S.help) await loadHelp(); var r = await sb.rpc('tg_code'); if (r.error || !S.help.bot) return toast(t('failed'), true);
+  closeModal(); S.waitPhone = Date.now();
+  modal('<div class="center"><h3>' + t('ph_conf') + '</h3><p>' + t('ph_conf_h') + '</p><a class="btn" href="https://t.me/' + esc(S.help.bot) + '?start=' + r.data + '" target="_blank" rel="noopener">✈️ ' + t('tg_open_bot') + '</a><p class="mute">' + t('ph_conf_no') + '</p><button class="btn alt" onclick="closeModal();recheckPhone(true)">' + t('ph_done') + '</button></div>');
+}
+async function recheckPhone(say) {
+  var r = await sb.rpc('me'); if (r.error || !r.data || !r.data.profile) return; var was = S.profile.phone_ok; Object.assign(S.profile, r.data.profile);
+  if (S.profile.phone_ok) { S.waitPhone = 0; if (!was) { closeModal(); confetti(); toast(t('ph_ok')); render(); } } else if (say) toast(t('ph_not_yet'), true);
 }
 function resetScreen() {
   var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1></div><div class="card pop"><h3>' + t('reset_title') + '</h3>' +
@@ -194,16 +223,15 @@ function resetCard() {
 }
 
 function codeScreen() {
-  var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1></div><div class="card pop"><h3>' + t('new_device_title') + '</h3><p class="mute">' + esc(S.loginPhone || '') + '</p>';
+  var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1></div><div class="card pop"><h3>' + t('new_device_title') + '</h3><p style="font-size:20px;font-weight:800">' + esc(fmtPhone(normPhone(S.loginPhone))) + '</p><p><b>1.</b> ' + t('nd_family') + '</p><p><b>2.</b> ' + t('nd_code') + '</p>';
   if (S.noTg) h += '<p>' + t('tg_link_needed') + '</p><a class="btn" href="https://t.me/' + esc(S.botName || '') + '?start=login">✈️ ' + t('tg_open_bot') + '</a><button class="btn alt" onclick="sendCode()">' + t('code_get') + '</button>';
-  else if (!S.codeSent) h += '<p class="mute">' + t('code_info') + '</p><button class="btn" onclick="sendCode()">' + t('code_get') + '</button>';
+  else if (!S.codeSent) h += '<button class="btn" onclick="sendCode()">' + t('code_get') + '</button>';
   else h += '<label>' + t('code_label') + '</label><input id="f_code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"><button class="btn" onclick="verifyCode()">' + t('login') + '</button><button class="btn alt" onclick="sendCode()">' + t('code_again') + '</button>';
   h += '<p class="center"><a href="#" onclick="S.loginKind=null;render();return false" style="color:var(--violet);font-weight:800">← ' + t('back') + '</a></p></div>';
   return h;
 }
 function authScreen() {
   if (S.authMode !== 'register' && S.loginKind === 'code') return codeScreen();
-  if (S.authMode !== 'register' && S.loginKind === 'pin') return pinScreen();
   if (S.authMode !== 'register' && S.loginKind === 'reset') return resetScreen();
   var reg = S.authMode === 'register', own = S.regRole === 'owner';
   var h = topbar() + '<div class="center"><h1>' + t('app') + '</h1><p class="mute">' + t('tagline') + '</p></div><div class="card pop">';
@@ -213,7 +241,6 @@ function authScreen() {
     '<label>' + t('name') + '</label><input id="f_name" autocomplete="name">';
   if (reg && !own) h += '<label>' + t('address') + ' (' + t('optional') + ')</label><textarea id="f_addr0" rows="2" maxlength="300" placeholder="' + t('address_hint') + '"></textarea>';
   h += '<label>' + t('phone') + '</label><input id="f_phone" type="tel" inputmode="tel" placeholder="+374 ..." autocomplete="username" value="' + esc(!reg && S.loginKind === 'staff' ? S.loginPhone || '' : '') + '">';
-  if (reg && !own) h += '<label>' + t('pin_new') + '</label>' + pinInput('f_pin') + '<p class="mute">' + t('pin_hint') + '</p>';
   if (reg ? own : S.loginKind === 'staff') h += '<label>' + t('password') + '</label><div style="position:relative"><input id="f_pass" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" placeholder="' + (reg ? t('pass_hint') : '') + '" style="padding-right:48px"><button type="button" onclick="togglePass(this)" aria-label="show/hide" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:22px;cursor:pointer;width:auto;padding:6px 10px;box-shadow:none">👁</button></div>'
     + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input id="f_keep" type="checkbox" checked style="width:auto"> ' + t('remember_me') + '</label>';
   h += '<button class="btn" onclick="' + (reg ? 'doRegister()' : 'doLogin()') + '">' + (reg ? t('register') : (S.loginKind === 'staff' ? t('login') : t('next'))) + '</button>';
@@ -240,8 +267,8 @@ function go(tab) {
   render();
 }
 function header(extra) {
-  return topbar() + '<div class="top"><div' + (S.profile && S.profile.role === 'client' && !S.myVenues.length ? ' onclick="go(\'prof\')" style="cursor:pointer"' : '') + '><b>' + esc((S.profile && S.profile.display_name) || '') + '</b><div class="mute">' + esc(S.profile ? S.profile.phone || '' : '') + '</div></div>' +
-    '<button class="btn sm alt" onclick="logout()">' + t('logout') + '</button></div>' + (extra || '');
+  return topbar() + '<div class="top"><div' + (S.profile && S.profile.role === 'client' && !S.myVenues.length ? ' onclick="go(\'prof\')" style="cursor:pointer"' : '') + '><b>' + esc((S.profile && S.profile.display_name) || '') + '</b><div class="mute">' + esc(S.profile ? fmtPhone(S.profile.phone) : '') + (S.profile && S.profile.phone_ok ? ' ✓' : '') + '</div></div>' +
+    (S.profile && S.profile.role === 'client' ? '<button class="btn sm alt" onclick="go(\'prof\')">👤 ' + t('profile') + '</button>' : '<button class="btn sm alt" onclick="logout()">' + t('logout') + '</button>') + '</div>' + (extra || '');
 }
 
 // ---------- уведомления ----------
@@ -251,7 +278,8 @@ function notifText(n) {
   if (k === 'purchase') return t('n_purchase', { venue: d.venue, amount: fmt(d.amount) }) + ' ' + [d.discount > 0 ? t('disc_got', { n: fmt(d.discount) }) : '', d.points > 0 ? t('pts_earned', { n: fmt(d.points) }) : ''].filter(Boolean).join(' · ');
   if (k === 'gift_status') return t('n_gift_status', { title: d.title, status: t('order_' + d.status) });
   if (k === 'venue_status') return t('n_venue_status', { name: d.name, status: t('st_' + d.status) });
-  if (k === 'claim') return t('n_claim', { client: d.client || '', amount: fmt(d.amount) });
+  if (k === 'here') return t('n_here', { client: d.client || '' });
+  if (k === 'ask_yes') return t('n_ask_yes', { amount: fmt(d.amount), pay: fmt(d.to_pay) });
   if (k === 'first_bonus') return t('n_first_bonus', { n: fmt(d.points) });
   if (k === 'points_gift') return t('n_points_gift', { from: d.from || '', n: fmt(d.points) });
   if (k === 'referral_bonus') return t('n_referral_bonus', { n: fmt(d.points) });
@@ -265,7 +293,8 @@ async function loadNotifs() {
   notifList = items.concat(notifList).slice(0, 40);
   if (fresh.length) toast('🔔 ' + notifText(fresh[0]));
   var typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName), modalOn = document.getElementById('modal');
-  if (fresh.some(function (n) { return n.kind === 'claim'; }) && S.myVenues.length && S.tab === 'cash' && !typing && !S.scan) loadVenue().then(render);
+  if (fresh.some(function (n) { return n.kind === 'here' || /^ask_/.test(n.kind); }) && S.myVenues.length) pollQueue();
+  if (fresh.some(function (n) { return n.kind === 'ask'; }) && S.profile && S.profile.role === 'client') loadAsks();
   if (notifUnread !== r.data.unread) { notifUnread = r.data.unread; var bell = document.querySelector('.bell'); if (bell) bell.innerHTML = '🔔' + (notifUnread ? '<i>' + (notifUnread > 99 ? '99+' : notifUnread) + '</i>' : ''); }
   if (fresh.length && S.profile && S.profile.role === 'client' && !modalOn && !typing && (S.tab === 'home' || S.tab === 'hist')) { S.data = {}; render(); }
 }
@@ -273,8 +302,14 @@ function startPolling() {
   if (pollTimer) return; var last = Date.now();
   // касса узнаёт о заявке за 20 секунд, остальные реже; свёрнутое приложение сервер не трогает
   pollTimer = setInterval(function () { var gap = S.myVenues.length ? 20000 : 120000; if (Date.now() - last >= gap) { last = Date.now(); loadNotifs(); } }, 5000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden && S.user && S.push !== 'on') syncPush(); if (!document.hidden && Date.now() - last > 15000) { last = Date.now(); loadNotifs(); } });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && S.user && S.push !== 'on') syncPush(); if (!document.hidden && S.waitPhone && Date.now() - S.waitPhone < 3600000) recheckPhone(); if (!document.hidden && S.profile && S.profile.role === 'client' && Date.now() - last > 3000) loadAsks(); if (!document.hidden && Date.now() - last > 15000) { last = Date.now(); loadNotifs(); } });
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (e) { if (e.data === 'push') { last = Date.now(); loadNotifs(); } });
+  // пока у кассы кто-то ждёт или клиент ждёт сумму, проверяем чаще
+  setInterval(function () {
+    if (document.hidden || !S.user || !S.profile) return;
+    if (S.myVenues.length && S.tab === 'cash' && (S.data.queue || []).some(function (x) { return x.status === 'here' || (x.status === 'pending' && Date.now() - new Date(x.at) < 900000); }) && Date.now() - queueAt > 3500) pollQueue();
+    if (S.waitAsk && S.profile.role === 'client') { if (Date.now() - S.waitAsk > 900000) S.waitAsk = 0; else loadAsks(); }
+  }, 4000);
   syncPush(); armPushAsk();
 }
 // как у всех приложений: системный запрос разрешения на уведомления при первом нажатии после входа
@@ -381,7 +416,7 @@ function clientHome() {
   var d = S.data, b = d.bal || { total: 0, available: 0, pending: 0 }; b = { total: b.total, available: Math.max(0, b.available), pending: b.pending };
   var next = d.next, frac = 1, msg = d.any_gift ? t('all_gifts') : t('no_gifts');
   if (next) { frac = b.available / next.price_points; msg = t('next_gift', { g: next.title, n: fmt(next.price_points - b.available) }); }
-  var h = header() + '<div class="card hero pop"><div class="ring">' + ringSvg(frac) + '<div><div class="mute">' + t('your_points') + '</div><div class="big">' + fmt(b.total) + '</div></div></div>' +
+  var h = header() + asksHtml() + phoneCard() + '<div class="card hero pop"><div class="ring">' + ringSvg(frac) + '<div><div class="mute">' + t('your_points') + '</div><div class="big">' + fmt(b.total) + '</div></div></div>' +
     '<p style="margin:10px 0 0;font-weight:700">' + esc(msg) + '</p></div>' +
     '<div class="card"><div class="row"><span>' + t('available') + '</span><b style="color:var(--ok)">' + fmt(b.available) + '</b></div>' +
     '<div class="row"><span>' + t('soon') + '</span><b style="color:#b7791f">' + fmt(b.pending) + '</b></div>' + (nextOpen() ? '<p class="mute">📅 ' + t('next_open', { n: fmt(nextOpen().points), d: dOnly(nextOpen().points_available_at) }) + '</p>' : '') + (b.pending > 0 ? '<p class="mute">' + t('why_wait') + '</p>' : '') + '</div>';
@@ -395,6 +430,7 @@ function clientHome() {
   h += '<h2>' + t('choose') + '</h2><div class="seg"><button class="' + (ch === 'discount' ? 'on' : '') + '" onclick="setChoice(\'discount\')">' + t('opt_discount') + '</button>' +
     '<button class="' + (ch === 'points' ? 'on' : '') + '" onclick="setChoice(\'points\')">' + t('opt_points') + '</button></div><p class="mute">' + t('choose_hint') + ' ' + t('mix_client') + '</p>';
   h += '<div class="card"><h3>💝 ' + t('pg_btn') + '</h3><p class="mute">' + t('pg_hint') + '</p><button class="btn" onclick="pgModal()">' + t('pg_btn') + '</button></div>';
+  h += famCard();
   h += '<div class="card"><h3>🎁 ' + t('invite_btn') + '</h3><p class="mute">' + t('invite_hint') + '</p><button class="btn mint" onclick="shareInvite()">📤 ' + t('invite_btn') + '</button></div>';
   return h + tabsBar(clientTabs);
 }
@@ -444,6 +480,7 @@ function showVideo(id) {
 }
 function goodVideo(u) { return u === '' || /^https:\/\/[^\s"'<>]+$/.test(u); }
 function askGift(id) {
+  if (!S.profile.phone_ok) return modal('<h3>' + t('ph_need') + '</h3><p>' + t('ph_need_h') + '</p><p style="font-size:22px;font-weight:900">📞 ' + esc(fmtPhone(S.profile.phone)) + '</p><button class="btn" onclick="confirmPhone()">✅ ' + t('ph_conf') + '</button><button class="btn alt" onclick="closeModal();fixPhone()">' + t('ph_fix') + '</button><button class="btn alt" onclick="closeModal()">' + t('close') + '</button>');
   var g = giftBy(id) || {};
   modal('<h3>' + esc(g.title || '') + '</h3><p>' + t('spend_q', { n: fmt(g.price_points) }) + '</p>' + (g.venue_id ? '<p class="mute">' + t('venue_gift_note', { v: esc(g.venues ? g.venues.name : '') }) + '</p>' :
     '<label>' + t('address') + '</label><textarea id="f_addr" rows="3" placeholder="' + t('address_hint') + '">' + esc((S.profile && S.profile.address) || '') + '</textarea><p class="mute">' + t('gift_delivery_note') + '</p>') +
@@ -482,7 +519,7 @@ function distKm(a, b) { var R = 6371, dLat = (b.lat - a.lat) * Math.PI / 180, dL
 function navLink(v) { var android = /Android/i.test(navigator.userAgent); return android ? 'geo:' + v.lat + ',' + v.lng + '?q=' + v.lat + ',' + v.lng + '(' + encodeURIComponent(v.name) + ')' : 'https://www.google.com/maps/dir/?api=1&destination=' + v.lat + ',' + v.lng; }
 function shopCard(v, brief) {
   var hasPos = v.lat != null && v.lng != null, km = hasPos && S.myPos ? distKm(S.myPos, v) : null;
-  return (v.photo_url ? '<img class="vph" src="' + esc(v.photo_url) + '" alt="">' : '') + '<b>' + esc(v.name) + '</b> <span class="pill">' + esc(catName(v.category)) + '</span>' + (km !== null ? ' <span class="mute">' + t('map_km', { n: km.toFixed(1) }) + '</span>' : '') +
+  return (v.photo_url ? '<img class="vph" src="' + esc(v.photo_url) + '" alt="">' : '') + '<b>' + esc(v.name) + '</b> <span class="pill">' + esc(catName(v.category)) + '</span>' + (v.top ? ' <span class="pill warn">⭐ ' + t('ml_top') + '</span>' : '') + (km !== null ? ' <span class="mute">' + t('map_km', { n: km.toFixed(1) }) + '</span>' : '') +
     '<div class="mute">' + esc(v.address || '') + '</div>' +
     (v.rating ? '<div style="color:#f5a524;font-size:18px">' + stars(v.rating) + ' <span class="mute">' + v.rating + ' · ' + v.reviews + '</span></div>' : '') +
     (v.q ? '<div class="offer"><span class="mute">' + t('of_from') + '</span><br><b>' + offerText(v.q) + '</b></div>' : '') +
@@ -498,7 +535,12 @@ function clientShops() {
   if (!l.items.length) h += '<div class="card"><p class="mute">' + t('no_data') + '</p></div>';
   return h + moreBtn('shops') + tabsBar(clientTabs);
 }
-async function loadPins() { if (S.pins && Date.now() - S.pinsAt < 300000) return; var r = await sb.rpc('venue_pins'); if (!r.error) { S.pins = r.data || []; S.pinsAt = Date.now(); } }
+function levelSeg(id, l) { return '<label>' + t('ml_title') + '</label><div class="seg">' + [0, 1, 2, 3].map(function (n) { return '<button style="padding:10px 3px;font-size:13px" class="' + (n === (l == null ? 1 : l) ? 'on' : '') + '" onclick="setLevel(\'' + id + '\',' + n + ')">' + t('ml_' + n) + '</button>'; }).join('') + '</div><p class="mute">' + t('ml_hint') + '</p>'; }
+async function setLevel(id, n) {
+  var r = await sb.rpc('set_map_level', { p_venue: id, p_level: n }); if (r.error) return toast(errText(r.error), true);
+  var v = byId(li('ov').items, id); if (v) v.map_level = n; (S.pins || []).forEach(function (p) { if (p[0] === id) p[5] = n; }); closeModal(); toast(t('saved')); S.keepMap = true; var y = window.scrollY; await render(); window.scrollTo(0, y);
+}
+async function loadPins() { var own = S.profile && S.profile.role === 'owner'; if (S.pins && Date.now() - S.pinsAt < (own ? 15000 : 300000)) return; var r = await sb.rpc(own ? 'owner_pins' : 'venue_pins'); if (!r.error) { S.pins = r.data || []; S.pinsAt = Date.now(); } }
 if (window.L) L.Icon.Default.imagePath = '/';
 var TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 var shopMap = null, setMap = null, setPin = null;
@@ -511,11 +553,17 @@ async function drawShopMap() {
   shopMap = L.map(el, { preferCanvas: true }).setView(view ? view.c : S.myPos ? [S.myPos.lat, S.myPos.lng] : [40.18, 44.51], view ? view.z : S.myPos ? 14 : 8);
   L.tileLayer(TILES, { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(shopMap);
   var g = L.markerClusterGroup({ chunkedLoading: true, maxClusterRadius: 60, showCoverageOnHover: false });
-  g.addLayers(pts.map(function (p) { return L.marker([p[3], p[4]], { title: p[1] }).on('click', function () { showShop(p[0]); }); })); shopMap.addLayer(g);
+  // важность места: 3 крупно и с названием, 2 заметно, 1 обычно, 0 слабо. Важные не прячутся в кружки
+  pts.forEach(function (p) { var l = p[5] == null ? 1 : p[5], m = L.marker([p[3], p[4]], { title: p[1], icon: pinIcon(l, p[1], p[6]), zIndexOffset: l * 1000 }).on('click', function () { showShop(p[0]); }); (l >= 2 ? shopMap : g).addLayer(m); }); shopMap.addLayer(g);
   if (S.myPos) L.circleMarker([S.myPos.lat, S.myPos.lng], { radius: 8, color: '#6d5efc' }).addTo(shopMap);
   else if (!view && pts.length) shopMap.fitBounds(pts.map(function (p) { return [p[3], p[4]]; }), { padding: [30, 30], maxZoom: 15 });
 }
+function pinIcon(l, name, st) {
+  var z = [18, 28, 38, 48][l], c = st && st !== 'active' ? '#9a96ad' : ['#a9a4c4', '#6d5efc', '#ff6fa5', '#ffa800'][l];
+  return L.divIcon({ className: 'hpin', iconSize: [z, z * 1.3], iconAnchor: [z / 2, z * 1.3], html: '<svg viewBox="0 0 40 52" width="' + z + '" height="' + z * 1.3 + '"><path d="M20 51C20 51 38 31 38 19A18 18 0 1 0 2 19C2 31 20 51 20 51Z" fill="' + c + '" stroke="#fff" stroke-width="3"/>' + (l === 3 ? '<path d="M20 8l3.4 7 7.6 1-5.600 5.300 1.400 7.700-6.800-3.700-6.800 3.700 1.400-7.700L9 16l7.600-1z" fill="#fff"/>' : '<circle cx="20" cy="19" r="7" fill="#fff"/>') + '</svg>' + (l === 3 ? '<b>' + esc(name) + '</b>' : '') });
+}
 async function showShop(id) {
+  if (S.profile && S.profile.role === 'owner') { var q = (S.pins || []).filter(function (x) { return x[0] === id; })[0]; if (!q) return; closeModal(); return modal('<h3>' + esc(q[1]) + '</h3><p class="mute">' + esc(catName(q[2])) + ' · ' + esc(q[7] || '') + '</p><p><span class="pill">' + t('st_' + q[6]) + '</span></p>' + levelSeg(id, q[5]) + '<button class="btn alt" onclick="closeModal()">' + t('close') + '</button>'); }
   var v = byId(li('shops').items, id); if (!v) { var r = await sb.rpc('venue_card', { p_venue: id }); if (r.error) return toast(errText(r.error), true); v = r.data; } if (!v) return;
   closeModal(); modal(shopCard(v) + '<button class="btn alt" style="margin-top:10px" onclick="closeModal()">' + t('close') + '</button>');
 }
@@ -534,6 +582,19 @@ function drawSetMap() {
   if (mk) mk.on('dragend', function () { var p = mk.getLatLng(); setPin = { lat: p.lat, lng: p.lng }; });
   setMap.on('click', function (e) { put(e.latlng.lat, e.latlng.lng); });
   window._setPut = function (lat, lng) { put(lat, lng); setMap.setView([lat, lng], 17); };
+}
+// адрес сам становится точкой на карте (поиск OpenStreetMap), точку можно подвинуть
+var geoLast = '', geoBusy = false;
+async function geoFind(q) { var r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=am&accept-language=' + S.lang + '&q=' + encodeURIComponent(q)); if (!r.ok) throw new Error('geo'); return (await r.json())[0]; }
+async function findAddr(again) {
+  var a = val('v_addr'), msg = document.getElementById('ga_msg'); if (a.length < 4 || geoBusy || (!again && a === geoLast)) return; geoLast = a; geoBusy = true; if (msg) msg.textContent = '…';
+  // дома нет на карте: ищем улицу, потом город
+  var tries = [a, a.replace(/[,\s]*\d+[^\s,]*\s*$/, ''), a.split(',')[0]].filter(function (x, i, l) { return x.trim().length > 2 && l.indexOf(x) === i; }), f = null, n = 0;
+  try { for (; n < tries.length && !f; n++) { if (n) await new Promise(function (ok) { setTimeout(ok, 1100); }); f = await geoFind(tries[n]); } } catch (e) {}
+  geoBusy = false; msg = document.getElementById('ga_msg'); if (!msg || !window._setPut) return;
+  if (!f) { msg.textContent = '⚠️ ' + t('ga_none'); return; }
+  var exact = n === 1 && /building|house|place|amenity|shop|office/.test(f.addresstype || ''); window._setPut(parseFloat(f.lat), parseFloat(f.lon)); if (!exact) setMap.setZoom(15);
+  msg.textContent = (exact ? '✅ ' + t('ga_ok') : '📍 ' + t('ga_near')) + ' ' + (f.display_name || '').split(',').slice(0, 4).join(',');
 }
 function hereVenue() {
   if (!navigator.geolocation) return toast(t('map_geo_fail'), true);
@@ -600,7 +661,7 @@ function catOptions() { return I18N.hy.cats.map(function (c, i) { return '<optio
 function catName(c) { var i = I18N.hy.cats.indexOf(c); if (i < 0) i = I18N.ru.cats.indexOf(c); return i < 0 ? (c || '') : t('cats')[i]; }
 function regForm() {
   var h = header() + '<h2>' + t('reg_venue') + '</h2><div class="card"><label>' + t('v_name') + '</label><input id="v_name"><label>' + t('v_cat') + '</label><select id="v_cat">' +
-    catOptions() + '</select><label>' + t('v_addr') + '</label><input id="v_addr">' +
+    catOptions() + '</select><label>' + t('v_addr') + '</label><input id="v_addr" placeholder="' + t('v_addr_ph') + '" onchange="findAddr()"><button class="btn sm mint" type="button" onclick="findAddr(true)">🔎 ' + t('ga_btn') + '</button><p id="ga_msg" class="mute"></p>' +
     '<h3>📍 ' + t('biz_map') + '</h3><p class="mute">' + t('biz_map_hint') + '</p><div id="setmap" class="map"></div><button class="btn sm alt" onclick="hereVenue()">📍 ' + t('biz_here') + '</button>' +
     '<label>' + t('v_phone') + '</label><input id="v_phone" type="tel">' +
     '<details class="more"><summary>' + t('more_optional') + '</summary>' +
@@ -628,11 +689,8 @@ function cashScreen() {
   var v = curVenue(); var h = venueHeader();
   if (v.status !== 'active') return h + '<div class="card"><p>' + t('pending_venue') + '</p></div>' + tabsBar(vTabs());
   if (v.paused) h += '<div class="card" style="border:2px solid var(--sun)"><b>⏸ ' + t('venue_paused_msg') + '</b></div>';
-  var cl = S.data.claims || [];
-  if (cl.length) { h += '<div class="card pop" style="border:2px solid var(--pink)"><h3>' + t('claims_title') + '</h3>';
-    cl.forEach(function (q) { h += '<div class="row"><div><b>' + fmt(q.amount) + ' ֏</b><div class="mute">' + esc(q.client_name || '') + ' · ' + dt(q.created_at) + '</div></div><div style="text-align:right"><button class="btn sm" onclick="decideClaim(\'' + q.id + '\',true)">' + t('claim_yes') + '</button> <button class="btn sm alt" onclick="decideClaim(\'' + q.id + '\',false)">' + t('claim_no') + '</button></div></div>'; });
-    h += '</div>'; }
-  var c = S.data.client, lp = S.lastPurchase;
+  h += '<div id="queue">' + queueHtml() + '</div>';
+  var c = S.data.client;
   h += '<div class="card"><label>' + t('client_code') + '</label><input id="c_code" placeholder="HK-XXXXXXXX / G-XXXXXXXX" autocapitalize="characters" value="' + esc(c ? c.code : '') + '">' +
     '<div class="two"><button class="btn sm alt" style="width:100%" onclick="findClient()">' + t('find') + '</button>' +
     '<button class="btn sm mint" style="width:100%" onclick="' + (S.scan ? 'stopScan();render()' : 'startScan()') + '">' + (S.scan ? t('stop_scan') : t('scan')) + '</button></div>' +
@@ -640,8 +698,7 @@ function cashScreen() {
   var gf = S.data.giftFound;
   if (gf) h += '<div class="card pop" style="border:2px solid var(--mint)"><h3>🎁 ' + esc(gf.title) + '</h3><div class="mute">' + esc(gf.name || '') + '</div>' + (gf.status === 'ready' ? '<button class="btn mint" onclick="redeemGift()">' + t('give_gift') + '</button>' : '<p style="color:var(--bad)"><b>' + t('gift_used') + '</b></p>') + '</div>';
   if (c && c.id) h += '<div class="card pop"><b>' + esc(c.name || '') + '</b><div class="mute">' + (curVenue().mix_discount_share != null ? modeText(curVenue()) : t('client_chose') + ': ' + (c.choice === 'discount' ? t('opt_discount') : t('opt_points'))) + '</div>' +
-    '<label>' + t('amount') + '</label><input id="c_amt" type="number" inputmode="numeric" placeholder="20000"><button class="btn" onclick="doPurchase()">' + t('process') + '</button></div>';
-  if (lp) h += '<div class="card pop" style="border:2px solid var(--mint)"><b style="color:var(--ok)">' + t('done') + '</b><div class="mute">' + t('to_pay') + '</div><div class="big">' + fmt(lp.to_pay) + ' ֏</div><p class="mute">' + t('notified') + '</p>' + (v.myRole === 'manager' ? markSeg(lp) : '') + '</div>';
+    '<label>' + t('amount') + '</label><input id="c_amt" type="number" inputmode="numeric" placeholder="20000"><button class="btn" onclick="doPurchase()">' + t('q_send') + '</button></div>';
   return h + tabsBar(vTabs());
 }
 async function findClient(codeIn) {
@@ -651,11 +708,11 @@ async function findClient(codeIn) {
   if (!code) return;
   var r = await sb.rpc('lookup_client', { p_code: code });
   if (r.error || !r.data || !r.data.length) { S.data.client = null; render(); return toast(t('client_not_found'), true); }
-  var c = r.data[0]; S.data.client = { id: c.client_id, name: c.display_name, choice: c.choice, code: code }; S.lastPurchase = null; render();
+  var c = r.data[0]; S.data.client = { id: c.client_id, name: c.display_name, choice: c.choice, code: code }; render();
 }
 async function findGift(code) {
   var r = await sb.rpc('gift_by_code', { p_code: code, p_venue: curVenue().id }), g = r.data && r.data[0];
-  S.data.client = null; S.lastPurchase = null; S.data.giftFound = g ? { code: code, title: g.title, name: g.client_name, status: g.status } : null; render();
+  S.data.client = null; S.data.giftFound = g ? { code: code, title: g.title, name: g.client_name, status: g.status } : null; render();
   if (r.error || !g) toast(r.error ? errText(r.error) : t('gift_code_bad'), true);
 }
 async function redeemGift() {
@@ -666,9 +723,9 @@ async function redeemGift() {
 }
 async function doPurchase() {
   var a = parseInt(val('c_amt'), 10), c = S.data.client; if (!(a > 0) || !c) return toast(t('amount'), true);
-  var r = await sb.rpc('create_purchase', { p_client: c.id, p_venue: curVenue().id, p_amount: a });
+  var r = await sb.rpc('offer_purchase', { p_client: c.id, p_venue: curVenue().id, p_amount: a });
   if (r.error) return toast(errText(r.error), true);
-  S.lastPurchase = r.data; S.data.client = null; render();
+  S.data.client = null; toast(t('q_sent')); await pollQueue(true); render();
 }
 async function startScan() {
   try {
@@ -689,10 +746,38 @@ async function startScan() {
 }
 function stopScan() { if (S.scan) { S.scan.on = false; try { S.scan.stream.getTracks().forEach(function (x) { x.stop(); }); } catch (e) {} S.scan = null; } }
 
+// очередь у кассы: клиент отметился → сумма → клиент подтвердил
+function queueHtml() {
+  var q = S.data.queue || [], mgr = curVenue().myRole === 'manager'; if (!q.length) return '';
+  return q.map(function (r) {
+    var n = '<b style="font-size:18px">' + esc(r.client || '') + '</b> ', x = "'" + r.id + "'";
+    if (r.status === 'here') return '<div class="card pop" style="border:2px solid var(--pink)">' + n + '<span class="pill warn">' + t('q_here') + '</span><label>' + t('amount') + '</label><input class="qa" id="q_' + r.id + '" type="number" inputmode="numeric" placeholder="20000"><button class="btn" onclick="offerTo(' + x + ')">' + t('q_send') + '</button><button class="btn sm alt" onclick="cancelOffer(' + x + ')">' + t('q_drop') + '</button></div>';
+    if (r.status === 'pending') return '<div class="card" style="border:2px solid var(--sun)">' + n + '· ' + fmt(r.amount) + ' ֏<div class="mute">⏳ ' + t('q_wait') + ' · ' + dt(r.at) + '</div><button class="btn sm alt" onclick="cancelOffer(' + x + ')">' + t('cancel') + '</button></div>';
+    if (r.status === 'rejected') return '<div class="card" style="border:2px solid var(--bad)">' + n + '· ' + fmt(r.amount) + ' ֏<p style="color:var(--bad);font-weight:800">✖ ' + t('q_no') + '</p></div>';
+    return '<div class="card" style="border:2px solid var(--mint)">' + n + '· ' + fmt(r.amount) + ' ֏<p style="color:var(--ok);font-weight:800;margin:4px 0">✓ ' + t('q_yes') + '</p><div class="mute">' + t('to_pay') + '</div><div class="big">' + fmt(r.to_pay) + ' ֏</div>' + (mgr ? markSeg({ id: r.pid, mark: r.mark }) : '') + '</div>';
+  }).join('');
+}
+var queueAt = 0;
+async function pollQueue(force) {
+  if (!S.user || !S.myVenues.length) return; queueAt = Date.now();
+  var r = await sb.rpc('venue_queue', { p_venue: curVenue().id }); if (r.error || !S.user) return;
+  var was = JSON.stringify(S.data.queue || []); if (was === JSON.stringify(r.data)) return; S.data.queue = r.data;
+  if (r.data.some(function (x) { return x.status === 'confirmed'; })) sb.rpc('venue_purchases', { p_venue: curVenue().id }).then(function (z) { if (!z.error) S.data.vp = z.data; });
+  var el = document.getElementById('queue'); if (!el || force) return;
+  // не стираем то, что кассир уже печатает
+  var keep = {}; el.querySelectorAll('.qa').forEach(function (i) { keep[i.id] = i.value; }); var f = document.activeElement && document.activeElement.className === 'qa' ? document.activeElement.id : '';
+  el.innerHTML = queueHtml(); Object.keys(keep).forEach(function (k) { var i = document.getElementById(k); if (i) i.value = keep[k]; }); if (f && document.getElementById(f)) document.getElementById(f).focus();
+}
+async function offerTo(id) {
+  var a = parseInt(val('q_' + id), 10); if (!(a > 0)) return toast(t('amount'), true);
+  var r = await sb.rpc('offer_purchase', { p_venue: curVenue().id, p_amount: a, p_request: id }); if (r.error) return toast(errText(r.error), true);
+  toast(t('q_sent')); await pollQueue();
+}
+async function cancelOffer(id) { var r = await sb.rpc('cancel_offer', { p_id: id }); if (r.error) toast(errText(r.error), true); await pollQueue(); }
 async function loadVenue() {
   var v = curVenue(); if (!v) return; var r = await sb.rpc('venue_home', { p_venue: v.id }), d = S.data;
   if (r.error) { d.vp = d.vp || []; return toast(errText(r.error), true); }
-  d.vp = r.data.vp; d.vpMore = d.vp.length >= 50; d.inv = r.data.inv; d.staff = r.data.staff; d.claims = r.data.claims; Object.assign(v, r.data.v);
+  d.vp = r.data.vp; d.vpMore = d.vp.length >= 50; d.inv = r.data.inv; d.staff = r.data.staff; d.queue = r.data.claims; Object.assign(v, r.data.v);
   if (v.myRole === 'manager') await loadStats();
 }
 async function moreVp() {
@@ -716,7 +801,7 @@ async function reqRefund(id) { var r = await sb.rpc('request_refund', { p_purcha
 function markSeg(p) {
   return '<label>' + t('mk_title') + '</label><div class="seg">' + [['green', '🟢'], ['red', '🔴']].map(function (x) { return '<button class="' + ((p.mark === 'green' ? 'green' : 'red') === x[0] ? 'on' : '') + '" onclick="toggleMark(\'' + p.id + '\',\'' + x[0] + '\')">' + x[1] + ' ' + t('mk_' + x[0]) + '</button>'; }).join('') + '</div><p class="mute">' + t('mk_hint') + '</p>';
 }
-async function toggleMark(id, m) { var r = await sb.rpc('set_mark', { p_purchase: id, p_mark: m }); if (r.error) return toast(errText(r.error), true); var p = byId(S.data.vp, id); if (p) p.mark = m; if (S.lastPurchase && S.lastPurchase.id === id) S.lastPurchase.mark = m; loadStats(); var y = window.scrollY; await render(); window.scrollTo(0, y); }
+async function toggleMark(id, m) { var r = await sb.rpc('set_mark', { p_purchase: id, p_mark: m }); if (r.error) return toast(errText(r.error), true); var p = byId(S.data.vp, id); if (p) p.mark = m; (S.data.queue || []).forEach(function (q) { if (q.pid === id) q.mark = m; }); loadStats(); var y = window.scrollY; await render(); window.scrollTo(0, y); }
 async function loadStats() { var r = await sb.rpc('venue_stats', { p_venue: curVenue().id, p_days: S.repDays === undefined ? 30 : S.repDays }); S.data.stats = r.data || {}; }
 async function setRep(n) { S.repDays = n; if (S.profile.role === 'owner') await loadDash(); else await loadStats(); render(); }
 function periodSeg() { var c = S.repDays === undefined ? 30 : S.repDays; return '<div class="seg">' + [[14, 'p14'], [30, 'p30'], [0, 'pall']].map(function (x) { return '<button class="' + (c === x[0] ? 'on' : '') + '" onclick="setRep(' + x[0] + ')">' + t(x[1]) + '</button>'; }).join('') + '</div>'; }
@@ -814,11 +899,12 @@ function ownerMoney() {
 function ownerClients() {
   var h = header() + backBtn() + '<h2>👥 ' + t('ol_title') + '</h2>' + searchBox('ol');
   li('ol').items.forEach(function (c) {
-    h += '<div class="card"><h3>' + esc(c.name || '') + '</h3><p class="mute">' + esc(c.phone || '') + '</p>' + rowKV(t('ol_total'), fmt(c.total)) + rowKV(t('ol_ready'), fmt(c.ready), 'var(--ok)') + rowKV(t('ol_drams'), fmt(c.drams) + ' ֏', 'var(--violet)') + rowKV(t('ol_gifts'), fmt(c.gifts_n) + ' · ' + fmt(c.gifts_points)) + rowKV(t('d_n'), fmt(c.n) + ' · ' + fmt(c.spent) + ' ֏') + '</div>';
+    h += '<div class="card"><h3>' + esc(c.name || '') + '</h3><p class="mute">' + esc(fmtPhone(c.phone)) + ' ' + (c.ok ? '<span class="pill ok">✓ ' + t('ph_ok') + '</span>' : '<span class="pill warn">' + t('ph_no') + '</span>') + '</p>' + rowKV(t('ol_total'), fmt(c.total)) + rowKV(t('ol_ready'), fmt(c.ready), 'var(--ok)') + rowKV(t('ol_drams'), fmt(c.drams) + ' ֏', 'var(--violet)') + rowKV(t('ol_gifts'), fmt(c.gifts_n) + ' · ' + fmt(c.gifts_points)) + rowKV(t('d_n'), fmt(c.n) + ' · ' + fmt(c.spent) + ' ֏') + (c.ok ? '' : '<button class="btn sm mint" onclick="okPhone(\'' + c.id + '\')">' + t('ol_ok') + '</button> ') + '<button class="btn sm alt" onclick="ownerLink(\'' + c.id + '\')">🔑 ' + t('ol_link') + '</button></div>';
   });
   if (!li('ol').items.length) h += '<div class="card"><p class="mute">' + t('no_data') + '</p></div>';
   return h + moreBtn('ol') + tabsBar(ownerTabs);
 }
+async function okPhone(id) { var r = await sb.rpc('owner_confirm_phone', { p_client: id }); if (r.error) return toast(errText(r.error), true); byId(li('ol').items, id).ok = true; toast(t('saved')); render(); }
 function ownerMain() {
   var a = S.data.dash || {}, st = S.data.set || {}, h = header() + '<h2>' + t('o_main') + '</h2>' + periodSeg();
   var todo = [[a.pending, 'td_pending', 'o_venues'], [a.checks, 'td_checks', 'o_check'], [a.orders, 'td_orders', 'o_orders']].filter(function (x) { return x[0] > 0; });
@@ -875,7 +961,7 @@ function ownerVenues() {
     h += '<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + t('st_' + v.status) + '</span><div class="mute">' + esc(catName(v.category)) + ' · ' + esc(v.address || '') + '<br>' + esc(v.contact_name || '') + ' ' + esc(v.phone || '') + '</div>' +
       (v.lat != null && v.lng != null ? '<p><a href="https://www.google.com/maps/search/?api=1&query=' + v.lat + ',' + v.lng + '" target="_blank" rel="noopener" style="color:var(--violet);font-weight:800">📍 ' + t('ov_map') + '</a></p>' : '<p><span class="pill warn">📍 ' + t('ov_nomap') + '</span></p>') +
       (termsDiffer(v) ? '<div class="row"><span>' + t('proposed') + ': <b>' + (v.proposed_pct != null ? v.proposed_pct + '%' : '—') + '</b>, ' + t('return_days') + ': <b>' + (v.proposed_return_days || '—') + '</b></span><button class="btn sm mint" onclick="applyTerms(\'' + v.id + '\')">' + t('apply_terms') + '</button></div>' : '') + (v.offer ? '<div class="mute">' + esc(v.offer) + '</div>' : '') +
-      pctBox(v) +
+      pctBox(v) + (v.lat != null ? levelSeg(v.id, v.map_level) : '') +
       '<div class="row"><span>' + t('unpaid_sum') + '</span><b>' + fmt(un) + ' ֏</b></div>' +
       (v.status !== 'active' ? '<button class="btn sm" onclick="setVenue(\'' + v.id + '\',\'active\')">' + t('approve') + '</button>' : '<button class="btn sm alt" onclick="setVenue(\'' + v.id + '\',\'hidden\')">' + t('hide') + '</button><button class="btn sm" onclick="ownerPoster(\'' + v.id + '\')">🖨 ' + t('poster_btn') + '</button>') +
       (db.credit > 0 ? '<div class="row"><span>' + t('d_credit') + ': <b>' + fmt(db.credit) + ' ֏</b></span>' + (un > 0 ? '' : '<button class="btn sm alt" onclick="settleCredits(\'' + v.id + '\')">' + t('d_settled') + '</button>') + '</div>' : '') +
@@ -1004,7 +1090,7 @@ function helpScreen() {
       '<label>Viber</label><input id="h_viber" type="tel" value="' + esc(H.help_viber || '') + '"><label>WhatsApp</label><input id="h_wa" type="tel" value="' + esc(H.help_whatsapp || '') + '">' +
       '<label>Telegram</label><input id="h_tg" value="' + esc(H.help_telegram || '') + '" placeholder="@username"><button class="btn" onclick="saveHelp()">' + t('save') + '</button></div>';
   }
-  if (S.profile && S.profile.role === 'owner') h += resetCard() + '<div class="card"><h3>' + t('pin_owner') + '</h3><p class="mute">' + t('pin_owner_hint') + '</p><label>' + t('phone') + '</label><input id="op_phone" type="tel" placeholder="+374 ..."><label>' + t('pin_new') + '</label>' + pinInput('op_pin') + '<button class="btn" onclick="ownerResetPin()">' + t('save') + '</button></div>';
+  if (S.profile && S.profile.role === 'owner') h += resetCard();
   if (S.profile && S.profile.role !== 'client') h += changePassCard();
   return h + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
 }
@@ -1013,16 +1099,12 @@ async function saveHelp() {
   for (var k in m) { var r = await sb.rpc('set_setting', { p_key: k, p_value: m[k] }); if (r.error) return toast(errText(r.error), true); }
   S.help = null; await loadHelp(); toast(t('saved')); render();
 }
-function tgCard() {
-  var p = S.profile || {};
-  if (p.tg) return '<div class="card"><p class="mute">✈️ ' + t('tg_linked') + '</p></div>';
-  return '<div class="card"><b>✈️ ' + t('tg_title') + '</b><p class="mute">' + t('tg_hint') + '</p><button class="btn" onclick="openBot()">' + t('tg_open_bot') + '</button></div>';
-}
-async function openBot() { if (!S.help) await loadHelp(); if (S.help.bot) window.open('https://t.me/' + S.help.bot + '?start=link', '_blank'); }
+function askLogout() { modal('<h3>' + t('lo_q') + '</h3><p>' + t('lo_h') + '</p><button class="btn alt" onclick="closeModal();logout()">' + t('logout') + '</button><button class="btn" onclick="closeModal()">' + t('lo_stay') + '</button>'); }
+function tgCard() { var p = S.profile || {}; return p.tg ? '<div class="card"><p class="mute">✈️ ' + t('tg_linked') + '</p></div>' : ''; }
 function profScreen() {
   var p = S.profile;
-  return header() + '<h2>' + t('profile') + '</h2><div class="card"><label>' + t('address') + '</label><textarea id="p_addr" rows="3" maxlength="300" placeholder="' + t('address_hint') + '">' + esc(p.address || '') + '</textarea>' +
-    '<p class="mute">' + t('address_note') + '</p><button class="btn" onclick="saveAddress()">' + t('save') + '</button></div>' + tgCard() + '<div class="card"><h3>' + t('pin_mine') + '</h3><p class="mute">' + t('pin_hint') + '</p>' + pinInput('np_pin') + '<button class="btn" onclick="savePin()">' + t('pin_save_btn') + '</button></div>' + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
+  return header() + '<h2>' + t('profile') + '</h2>' + phoneCard() + '<div class="card"><label>' + t('address') + '</label><textarea id="p_addr" rows="3" maxlength="300" placeholder="' + t('address_hint') + '">' + esc(p.address || '') + '</textarea>' +
+    '<p class="mute">' + t('address_note') + '</p><button class="btn" onclick="saveAddress()">' + t('save') + '</button></div>' + famCard() + tgCard() + '<button class="btn sm alt" onclick="askLogout()">' + t('logout') + '</button>' + '<button class="btn alt" onclick="go(homeTab())">← ' + t('back') + '</button>';
 }
 async function saveAddress() { var a = val('p_addr'); var r = await sb.rpc('set_my_address', { p_address: a }); if (r.error) return toast(errText(r.error), true); S.profile.address = a || null; toast(t('saved')); }
 async function applyTerms(id) { var r = await sb.rpc('apply_proposed_terms', { p_venue: id }); if (r.error) return toast(errText(r.error), true); toast(t('saved')); await loadOwner(); render(); }
@@ -1051,7 +1133,8 @@ async function render() {
     if (S.profile.role === 'client' && !S.myVenues.length) html += '<p class="note"><a href="#" style="color:var(--violet)" onclick="S.tab=\'reg\';render();return false">' + t('reg_venue') + '</a></p>';
   }
   app.innerHTML = html;
-  if (role === 'client' && S.claimVenue && !document.getElementById('modal')) claimModal();
+  if (role === 'client' && (S.showAsk || (!S.askShown && (S.data.asks || []).some(function (a) { return a.status === 'pending'; })))) { S.showAsk = false; S.askShown = true; askModal(); }
+  if (tab === 'cash' && S.myVenues.length && Date.now() - queueAt > 3000) pollQueue();
   if (tab === 'set') { drawSticker(); drawSetMap(); }
   if (tab === 'reg') drawSetMap();
   if ((tab === 'shops' && role === 'client') || (role === 'owner' && tab === 'o_venues')) drawShopMap();
@@ -1071,43 +1154,49 @@ async function checkSticker() {
   var c = ''; try { c = localStorage.getItem('huki_sticker') || ''; } catch (e) {}
   if (!c || S.claimBusy) return; S.claimBusy = true;
   try { localStorage.removeItem('huki_sticker'); } catch (e) {}
-  var r = await sb.rpc('venue_by_code', { p_code: c }); S.claimBusy = false;
-  if (r.data && r.data.id) { S.claimCode = c; S.claimVenue = r.data; } else toast(t('claim_bad_code'), true);
+  var r = await sb.rpc('venue_checkin', { p_code: c }); S.claimBusy = false;
+  if (r.error) return toast(/not found/.test(r.error.message) ? t('claim_bad_code') : /too many/.test(r.error.message) ? t('claim_err_many') : errText(r.error), true);
+  S.waitAsk = Date.now(); var a = await sb.rpc('my_asks'); if (!a.error) S.data.asks = a.data; S.showAsk = true;
 }
-function claimModal() {
-  var v = S.claimVenue; S.claimVenue = null; S.claimCodeActive = S.claimCode; S.claimVid = v.id; S.quoteN = 0;
-  modal('<h3>' + t('claim_title', { v: esc(v.name) }) + '</h3><label>' + t('claim_amount') + '</label><input id="cl_amt" type="number" inputmode="numeric" placeholder="20000" oninput="claimQuote()"><div id="cl_q"></div>' +
-    '<button class="btn" onclick="sendClaim()">' + t('claim_send') + '</button><button class="btn alt" onclick="closeModal()">' + t('cancel') + '</button>');
+// покупку подтверждает сам покупатель: сумму написало заведение
+function askChoice(a) { return a.late ? 'points' : S.profile.last_choice || 'points'; }
+function askBody(a) {
+  if (a.status === 'here') return '<h3>🏪 ' + t('ck_title', { v: esc(a.venue) }) + '</h3><p>' + t('ck_hint') + '</p><p class="center" style="font-size:34px">⏳</p>';
+  var ch = askChoice(a), x = "'" + a.id + "'";
+  return '<h3>🧾 ' + t('ask_title', { v: esc(a.venue) }) + '</h3><div class="big">' + fmt(a.amount) + ' ֏</div><p>' + t('ask_q') + '</p>' +
+    (a.mix ? '<div class="offer"><b>' + offerText(a) + '</b></div>' : a.late ? '<div class="offer"><b>' + t('of_p', { p: fmt(a.pts) }) + '</b></div><p class="mute">' + t('ask_late') + '</p>' :
+      '<label>' + t('of_pick') + '</label><div class="seg"><button class="' + (ch === 'discount' ? 'on' : '') + '" onclick="pickAsk(\'discount\')">' + t('of_d', { d: fmt(a.disc) }) + '</button><button class="' + (ch === 'points' ? 'on' : '') + '" onclick="pickAsk(\'points\')">' + t('of_p', { p: fmt(a.pts) }) + '</button></div>') +
+    '<button class="btn" onclick="answerAsk(' + x + ',true)">✓ ' + t('ask_yes') + '</button><button class="btn alt" onclick="answerAsk(' + x + ',false)">' + t('ask_no') + '</button>';
 }
-var quoteTimer = null;
-function claimQuote() { clearTimeout(quoteTimer); quoteTimer = setTimeout(drawQuote, 350); }
-async function drawQuote() {
-  var n = parseInt(val('cl_amt'), 10), el = document.getElementById('cl_q'), my = S.quoteN = (S.quoteN || 0) + 1; if (!el) return; if (!(n >= 100)) { el.innerHTML = ''; return; }
-  var r = await sb.rpc('quote_purchase', { p_venue: S.claimVid, p_amount: n }), q = r.data && r.data[0]; el = document.getElementById('cl_q');
-  if (!el || my !== S.quoteN) return; if (!q) { el.innerHTML = ''; return; }
-  var ch = S.profile.last_choice || 'points';
-  el.innerHTML = q.mix ? '<div class="offer"><b>' + offerText(q) + '</b></div>' : '<label>' + t('of_pick') + '</label><div class="seg"><button class="' + (ch === 'discount' ? 'on' : '') + '" onclick="pickQuote(\'discount\')">' + t('of_d', { d: fmt(q.disc) }) + '</button><button class="' + (ch === 'points' ? 'on' : '') + '" onclick="pickQuote(\'points\')">' + t('of_p', { p: fmt(q.pts) }) + '</button></div>';
+function asksHtml() { return (S.data.asks || []).map(function (a) { return '<div class="card pop" style="border:2px solid var(--pink)">' + askBody(a) + '</div>'; }).join(''); }
+function askModal() {
+  var a = (S.data.asks || [])[0], m = document.getElementById('modal'), mine = m && m.querySelector('#askbox');
+  if (!a) { if (mine) closeModal(); return; }
+  if (m && !mine) return; if (m) closeModal();
+  modal('<div id="askbox">' + askBody(a) + '<p class="center"><a href="#" onclick="closeModal();return false" style="color:var(--violet);font-weight:800">' + t('close') + '</a></p></div>');
 }
-async function pickQuote(c) { var r = await sb.rpc('set_choice', { p_choice: c }); if (r.error) return toast(errText(r.error), true); S.profile.last_choice = c; drawQuote(); }
-async function sendClaim() {
-  var n = parseInt(val('cl_amt'), 10); if (!n || n < 100) return toast(t('claim_err_amount'), true);
-  var r = await sb.rpc('claim_purchase', { p_code: S.claimCodeActive, p_amount: n });
-  if (r.error) { var m = r.error.message || ''; var k = /already pending/.test(m) ? 'already' : /too many/.test(m) ? 'many' : /paused/.test(m) ? 'paused' : /not found/.test(m) ? 'code' : 'amount';
-    return toast(k === 'code' ? t('claim_bad_code') : t('claim_err_' + k), true); }
-  closeModal(); confetti(); toast(t('claim_sent'));
+async function loadAsks() {
+  if (!S.user || S.askBusy) return; S.askBusy = true; var r = await sb.rpc('my_asks'); S.askBusy = false; if (r.error || !S.user || !S.data) return;
+  var was = JSON.stringify(S.data.asks || []); if (JSON.stringify(r.data) === was) return; S.data.asks = r.data;
+  if (r.data.some(function (a) { return a.status === 'pending'; })) S.waitAsk = 0;
+  if (S.tab === 'home' && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) await render(); askModal();
 }
-async function decideClaim(id, yes) {
-  var r = await sb.rpc('decide_claim', { p_claim: id, p_accept: yes }); if (r.error) return toast(errText(r.error), true);
-  toast(yes ? t('claim_done') : t('claim_declined')); await loadVenue(); render();
+async function pickAsk(c) { S.profile.last_choice = c; sb.rpc('set_choice', { p_choice: c }); var o = document.getElementById('askbox'); if (S.tab === 'home') await render(); if (o) askModal(); }
+async function answerAsk(id, yes) {
+  if (S.ansBusy) return; S.ansBusy = true; var a = byId(S.data.asks, id) || {}, r = await sb.rpc('answer_offer', { p_id: id, p_yes: yes, p_choice: a.mix ? null : askChoice(a) }); S.ansBusy = false;
+  if (r.error) { toast(errText(r.error), true); S.data.asks = []; closeModal(); return loadAsks(); }
+  S.waitAsk = 0; closeModal(); await loadClient(); await render(); if (!yes) return toast(t('ask_declined'));
+  confetti(); var d = r.data;
+  modal('<div class="center"><h3 style="color:var(--ok)">✓ ' + t('ask_ok') + '</h3><p>' + esc(a.venue || '') + '</p><div class="mute">' + t('to_pay') + '</div><div class="big">' + fmt(d.to_pay) + ' ֏</div>' + (d.discount > 0 ? '<p>' + t('disc_got', { n: fmt(d.discount) }) + '</p>' : '') + (d.points > 0 ? '<p>' + t('pts_earned', { n: fmt(d.points) }) + '</p>' : '') + '<button class="btn" onclick="closeModal()">' + t('close') + '</button></div>');
 }
 function drawSticker() {
   var el = document.getElementById('stk'), v = curVenue(); if (!el || !window.qrcode || !v || !v.public_code) return;
   var q = qrcode(0, 'M'); q.addData(appBase() + '?s=' + encodeURIComponent(v.public_code)); q.make(); el.innerHTML = q.createSvgTag(6, 0);
 }
-// баннер для печати (А4): армянский и русский вместе. Один QR: новый человек попадает на регистрацию, зарегистрированный сразу вводит сумму чека
+// баннер для печати (А4): армянский и русский вместе. Один QR: новый человек попадает на регистрацию, зарегистрированный сразу отмечается у кассы, сумму пишет продавец
 function posterHtml(v) {
   var q = qrcode(0, 'Q'); q.addData(appBase() + (v ? '?s=' + encodeURIComponent(v.public_code) : '?j=1')); q.make();
-  var steps = v ? [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում՝ անուն և հեռախոս', 'Зарегистрируйтесь за минуту: имя и телефон'], ['Գնումից հետո մուտքագրեք չեկի գումարը', 'После покупки введите сумму чека']]
+  var steps = v ? [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում՝ անուն և հեռախոս', 'Зарегистрируйтесь за минуту: имя и телефон'], ['Վաճառողը կգրի գումարը, դուք կհաստատեք', 'Продавец напишет сумму, вы подтвердите']]
     : [['Սկանավորեք QR կոդը հեռախոսի տեսախցիկով', 'Наведите камеру телефона на QR-код'], ['Գրանցվեք մեկ րոպեում՝ անուն և հեռախոս', 'Зарегистрируйтесь за минуту: имя и телефон'], ['Գնեք գործընկերների մոտ և ցույց տվեք ձեր QR-ը', 'Покупайте у наших партнёров и показывайте свой QR']];
   var gift = '<svg class="gift" viewBox="0 0 120 120"><g fill="none" stroke="#ffc233" stroke-width="8"><ellipse cx="45" cy="25" rx="15" ry="13"/><ellipse cx="75" cy="25" rx="15" ry="13"/></g><rect x="12" y="38" width="96" height="24" rx="7" fill="#fff"/><rect x="19" y="58" width="82" height="54" rx="7" fill="#fff"/><rect x="51" y="38" width="18" height="74" fill="#ffc233"/></svg>';
   return '<!doctype html><html lang="hy"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HuKi Joy</title><style>@page{size:A4;margin:0}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;font-family:"Segoe UI","Noto Sans","Noto Sans Armenian",Roboto,"DejaVu Sans",Arial,sans-serif}' +
@@ -1116,7 +1205,7 @@ function posterHtml(v) {
     '.qr{margin:8mm auto 0;width:104mm;background:#fff;border-radius:9mm;padding:7mm 7mm 4mm;color:#2a2350}.qr svg{display:block;width:90mm;height:90mm}.vn{margin-top:3mm;font-size:17pt;font-weight:800;line-height:1.15;overflow-wrap:anywhere}' +
     '.st{margin:8mm auto 0;width:174mm;text-align:left}.s{display:flex;align-items:center;gap:5mm;margin-bottom:4mm}.n{flex:none;width:12mm;height:12mm;border-radius:50%;background:#ffc233;color:#2a2350;font-size:19pt;font-weight:800;display:flex;align-items:center;justify-content:center}.s b{display:block;font-size:15.5pt;line-height:1.2}.s span{font-size:12.5pt}' +
     '.f{margin-top:4mm;font-size:13pt;font-weight:700;line-height:1.35}.u{font-size:16pt;font-weight:800;margin-top:2mm}</style></head><body><div class="p"><div class="o" style="width:95mm;height:95mm;right:-32mm;top:-34mm"></div><div class="o" style="width:80mm;height:80mm;left:-38mm;top:120mm"></div><div class="o" style="width:70mm;height:70mm;right:-26mm;bottom:-20mm"></div><div class="in"><div class="brand">' + gift + 'HuKi Joy</div>' +
-    (v ? '<h1>Գնեք մեզ մոտ<br>և ստացեք նվերներ</h1><h2>Покупайте у нас и получайте подарки</h2>' : '<h1>Գնեք և ստացեք<br>նվերներ</h1><h2>Покупайте и получайте подарки</h2>') +
+    (v ? '<h1>Գնեք մեզ մոտ<br>և ստացեք նվերներ</h1><h2>Покупайте у нас и получайте подарки</h2>' : '<h1>Գնեք մեր միջոցով<br>և ստացեք նվերներ</h1><h2>Покупайте через нас и получайте подарки</h2>') +
     '<div class="qr">' + q.createSvgTag({ cellSize: 6, margin: 0, scalable: true }) + '<div class="vn">' + (v ? esc(v.name) : 'hukijoy.com') + '</div></div><div class="st">' +
     steps.map(function (x, i) { return '<div class="s"><div class="n">' + (i + 1) + '</div><div><b>' + x[0] + '</b><span>' + x[1] + '</span></div></div>'; }).join('') + '</div>' +
     (v ? '<div class="f">Յուրաքանչյուր գնման ժամանակ սկանավորեք նորից<br>При каждой покупке сканируйте снова</div><div class="u">hukijoy.com</div>' : '<div class="f">Հավաքեք միավորներ և ընտրեք նվեր<br>Собирайте баллы и выбирайте подарок</div>') + '</div></div></body></html>';
