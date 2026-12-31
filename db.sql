@@ -1895,3 +1895,178 @@ begin
 end $$;
 insert into api_fns(name, lvl) values ('owner_money', 'user'), ('owner_clients', 'user');
 revoke execute on function gift_save(uuid,text,bigint,int,boolean,uuid,bigint,text,text), owner_money(text,int), owner_clients(text,int) from public;
+
+-- бонусы никогда не уводят сеть в минус; учёт потраченного на подарки
+CREATE OR REPLACE FUNCTION public.available_points(p_uid uuid)
+ RETURNS bigint
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select coalesce(sum(l.points), 0)::bigint from points_ledger l
+  where l.client_id = p_uid
+    and (l.expires_at is null or l.expires_at > now() or l.points < 0)
+    and (
+      l.kind in ('spent','expired')
+      or (l.kind = 'bonus' and l.available_at <= now() and (l.purchase_id is null or exists (select 1 from purchases p where p.id = l.purchase_id and p.paid_at is not null)))
+      or (
+        l.kind <> 'bonus'
+        and exists (select 1 from purchases p where p.id = l.purchase_id and p.paid_at is not null)
+        and (case when l.kind = 'refund'
+              then coalesce((select min(e.available_at) from points_ledger e where e.purchase_id = l.purchase_id and e.kind = 'earned'), l.available_at)
+              else l.available_at end) <= now()
+      )
+    );
+$function$;
+CREATE OR REPLACE FUNCTION public.trg_first_bonus()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare b bigint; m bigint; vd int; rate numeric;
+begin
+  select value::bigint into b from settings where key = 'first_bonus_points';
+  select value::bigint into m from settings where key = 'first_bonus_min_amount';
+  if coalesce(b,0) <= 0 or new.amount < coalesce(m,0) then return new; end if;
+  if exists (select 1 from purchases where client_id = new.client_id and id <> new.id and status <> 'refunded') then return new; end if;
+  if (select coalesce(sum(points),0) from points_ledger where client_id = new.client_id and note = 'first_bonus') > 0 then return new; end if;
+  -- не больше того, что остаётся сети с этой покупки
+  select value into rate from settings where key = 'points_per_dram';
+  b := least(b, floor((new.network_fee - ceil(new.points / rate)) * rate)); if b <= 0 then return new; end if;
+  select value::int into vd from settings where key = 'points_valid_days';
+  insert into points_ledger(client_id, purchase_id, kind, points, available_at, expires_at, note) values (new.client_id, new.id, 'bonus', b, new.points_available_at, now() + make_interval(days => vd), 'first_bonus');
+  perform notify(new.client_id, 'first_bonus', jsonb_build_object('points', b));
+  return new;
+end $function$;
+CREATE OR REPLACE FUNCTION public.trg_referral_reward()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare r referrals; bonus numeric; mx numeric; valid numeric; cnt bigint; rate numeric; room numeric;
+begin
+  select * into r from referrals where invitee_id = new.client_id and rewarded_at is null for update;
+  if not found then return new; end if;
+  select value into bonus from settings where key = 'referral_bonus_points';
+  select value into mx from settings where key = 'referral_max_per_user';
+  select value into valid from settings where key = 'points_valid_days';
+  if coalesce(bonus, 0) <= 0 then return new; end if;
+  select count(*) into cnt from referrals where inviter_id = r.inviter_id and rewarded_at is not null;
+  -- бонус за друга платится целиком и только если покрывается этой покупкой; иначе ждёт следующей
+  select value into rate from settings where key = 'points_per_dram';
+  select new.network_fee - ceil((new.points + coalesce(sum(points),0)) / rate) into room from points_ledger where purchase_id = new.id and kind = 'bonus';
+  if ceil(bonus * (case when cnt < mx then 2 else 1 end) / rate) > room then return new; end if;
+  update referrals set rewarded_at = now() where id = r.id;
+  insert into points_ledger(client_id, purchase_id, kind, points, available_at, expires_at, note)
+    values (r.invitee_id, new.id, 'bonus', bonus::bigint, new.points_available_at, now() + make_interval(days => valid::int), 'referral');
+  perform notify(r.invitee_id, 'referral_bonus', jsonb_build_object('points', bonus::bigint));
+  if cnt < mx then
+    insert into points_ledger(client_id, purchase_id, kind, points, available_at, expires_at, note)
+      values (r.inviter_id, new.id, 'bonus', bonus::bigint, new.points_available_at, now() + make_interval(days => valid::int), 'referral');
+    perform notify(r.inviter_id, 'referral_bonus', jsonb_build_object('points', bonus::bigint));
+  end if;
+  return new;
+end $function$;
+CREATE OR REPLACE FUNCTION public.trg_purchase_money()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare i invoices; b bigint; av timestamptz; ex timestamptz;
+begin
+  if new.status = old.status then return new; end if;
+  if new.status = 'refunded' then
+    if (new.invoice_id is not null or new.paid_at is not null) and new.network_fee > 0 then
+      insert into venue_credits(venue_id, kind, amount, purchase_id) values (new.venue_id, 'refund', new.network_fee, new.id) on conflict do nothing;
+    end if;
+    select sum(points), max(available_at), max(expires_at) into b, av, ex from points_ledger where purchase_id = new.id and note = 'first_bonus';
+    if coalesce(b,0) > 0 then
+      insert into points_ledger(client_id, purchase_id, kind, points, available_at, note) values (new.client_id, new.id, 'bonus', -b, av, 'first_bonus');
+    end if;
+    if exists (select 1 from points_ledger where purchase_id = new.id and note = 'referral') then
+      insert into points_ledger(client_id, purchase_id, kind, points, available_at, note) select client_id, new.id, 'bonus', -sum(points), max(available_at), 'referral' from points_ledger where purchase_id = new.id and note = 'referral' group by client_id having sum(points) > 0;
+      update referrals set rewarded_at = null where invitee_id = new.client_id;
+    end if;
+  elsif new.status = 'confirmed' and new.paid_at is null and new.invoice_id is not null then
+    select * into i from invoices where id = new.invoice_id;
+    if i.paid then new.paid_at := i.paid_at; end if;
+  end if;
+  return new;
+end $function$;
+CREATE OR REPLACE FUNCTION public.order_gift(p_gift uuid, p_delivery text)
+ RETURNS gift_orders
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare g gifts; avail bigint; o gift_orders; vn text;
+begin
+  perform 1 from profiles where id = auth.uid() and role = 'client' for update;
+  if not found then raise exception 'not allowed'; end if;
+  select * into g from gifts where id = p_gift and active and stock > 0 for update;
+  if not found then raise exception 'gift unavailable'; end if;
+  if g.venue_id is null then
+    if p_delivery is null or length(trim(p_delivery)) < 5 then raise exception 'delivery address required'; end if;
+  else
+    select name into vn from venues where id = g.venue_id and status = 'active' and not paused;
+    if vn is null then raise exception 'gift unavailable'; end if;
+  end if;
+  avail := available_points(auth.uid());
+  if avail < g.price_points then raise exception 'not enough available points'; end if;
+  update gifts set stock = stock - 1 where id = g.id;
+  insert into points_ledger(client_id, kind, points) values (auth.uid(), 'spent', -g.price_points);
+  if g.venue_id is null then
+    insert into gift_orders(client_id, gift_id, points_spent, delivery) values (auth.uid(), g.id, g.price_points, trim(p_delivery)) returning * into o;
+  else
+    insert into gift_orders(client_id, gift_id, points_spent, status, venue_id, code) values (auth.uid(), g.id, g.price_points, 'ready', g.venue_id, 'G-' || upper(substr(replace(gen_random_uuid()::text,'-',''),1,8))) returning * into o;
+  end if;
+  insert into gift_order_costs(order_id, cost) values (o.id, coalesce((select cost from gift_costs where gift_id = g.id), 0));
+  return o;
+end $function$;
+create or replace function gift_save(p_id uuid, p_title text, p_price bigint, p_stock int, p_active boolean, p_venue uuid, p_cost bigint, p_image text default null, p_video text default null) returns uuid language plpgsql security definer set search_path to 'public' as $$
+declare g uuid := p_id; vd text := left(trim(coalesce(p_video,'')),500);
+begin
+  perform _must_owner();
+  if coalesce(p_price,0) <= 0 or coalesce(p_stock,-1) < 0 then raise exception 'bad value'; end if;
+  if vd <> '' and vd !~ '^https://[^\s"''<>]+$' then raise exception 'bad video'; end if;
+  if g is null then
+    if length(trim(coalesce(p_title,''))) = 0 then raise exception 'bad value'; end if;
+    insert into gifts(title, price_points, stock, active, venue_id, image_url, video_url) values (left(trim(p_title),120), p_price, p_stock, coalesce(p_active,true), p_venue, p_image, nullif(vd,'')) returning id into g;
+  else
+    update gifts set price_points = p_price, stock = p_stock, active = coalesce(p_active, active), venue_id = p_venue, image_url = coalesce(p_image, image_url), video_url = case when p_video is null then video_url else nullif(vd,'') end, title = coalesce(nullif(left(trim(p_title),120),''), title) where id = g;
+    if not found then raise exception 'no gift'; end if;
+  end if;
+  insert into gift_costs(gift_id, cost) values (g, greatest(coalesce(p_cost,0),0)) on conflict (gift_id) do update set cost = excluded.cost;
+  return g;
+end $$;
+create or replace function _dash(p_days int) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare f timestamptz := case when p_days > 0 then now() - make_interval(days => p_days) else '-infinity' end; r jsonb; rate numeric; b bigint;
+begin
+  select value into rate from settings where key = 'points_per_dram';
+  select coalesce(sum(points),0) into b from points_ledger where kind = 'bonus' and purchase_id is not null and created_at >= f;
+  select jsonb_build_object('n', count(*), 'turnover', coalesce(sum(amount),0), 'fee', coalesce(sum(network_fee),0), 'points', coalesce(sum(points),0), 'discounts', coalesce(sum(discount_amount),0),
+    'cost_points', ceil(coalesce(sum(points),0) / rate), 'cost_bonus', ceil(b / rate), 'paid', coalesce(sum(network_fee) filter (where paid_at is not null),0),
+    'income', coalesce(sum(network_fee),0) - ceil(coalesce(sum(points),0) / rate) - ceil(b / rate)) into r
+    from purchases where status <> 'refunded' and created_at >= f;
+  r := r || jsonb_build_object('buyers', (select count(*) from (select 1 from purchases where status <> 'refunded' and created_at >= f group by client_id) x),
+    'clients', (select count(*) from profiles where role = 'client'), 'clients_new', (select count(*) from profiles where role = 'client' and created_at >= f),
+    'points_live', (select coalesce(sum(points),0) from points_ledger where expires_at is null or expires_at > now() or points < 0));
+  r := r || (select jsonb_build_object('gifts_n', count(*), 'gifts_points', coalesce(sum(o.points_spent),0), 'gifts_cost', coalesce(sum(c.cost),0)) from gift_orders o left join gift_order_costs c on c.order_id = o.id where o.status <> 'cancelled' and o.created_at >= f);
+  r := r || jsonb_build_object('gift_fund', ceil(greatest((r->>'points_live')::numeric,0) / rate));
+  insert into dash_cache(days, data, at) values (p_days, r, clock_timestamp()) on conflict (days) do update set data = excluded.data, at = excluded.at;
+  return r;
+end $$;
+create or replace function owner_clients(p_q text default null, p_off int default 0) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare rate numeric; d text := regexp_replace(coalesce(p_q,''), '\D', '', 'g');
+begin
+  perform _must_owner(); select value into rate from settings where key = 'points_per_dram';
+  return (select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name,'phone',c.phone,'n',k.n,'spent',k.s,'gifts_n',o.n,'gifts_points',o.s,'total',greatest(b.tot,0),'ready',greatest(least(available_points(c.id), b.tot),0),'drams',ceil(greatest(b.tot,0)/rate)) order by c.created_at desc, c.id), '[]') from (
+      select id, display_name, phone, created_at from profiles where role = 'client' and (coalesce(p_q,'') = '' or display_name ilike '%' || p_q || '%' or (length(d) >= 4 and digits like '%' || d || '%')) order by created_at desc, id offset greatest(coalesce(p_off,0),0) limit 21) c
+    cross join lateral (select coalesce(sum(points),0) tot from points_ledger where client_id = c.id and (expires_at is null or expires_at > now() or points < 0)) b
+    cross join lateral (select count(*) n, coalesce(sum(amount),0) s from purchases where client_id = c.id and status <> 'refunded') k
+    cross join lateral (select count(*) n, coalesce(sum(points_spent),0) s from gift_orders where client_id = c.id and status <> 'cancelled') o);
+end $$;
+create index gift_orders_created on gift_orders(created_at);
