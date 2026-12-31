@@ -2607,3 +2607,80 @@ begin perform _must_owner(); delete from ads where id = p_id; end $$;
 
 insert into api_fns(name, lvl) values ('ads_list','user'),('ad_click','user'),('set_venue_contacts','user'),('owner_ads','user'),('owner_ad_save','user'),('owner_ad_set','user'),('owner_ad_delete','user') on conflict (name) do nothing;
 revoke execute on function _clean_phone(text), _clean_link(text), _ads_for(text), ads_list(), ad_click(uuid), set_venue_contacts(uuid,text,text,text), owner_ads(), owner_ad_save(uuid,text,text,integer), owner_ad_set(uuid,boolean), owner_ad_delete(uuid), register_venue(text,text,text,text,text,text,text,numeric,integer,text,text,text) from public;
+-- ===== v113: расписание рекламы: даты, часы показа (по Еревану), лимит в день на клиента, приоритет =====
+alter table ads add column if not exists starts_at timestamptz, add column if not exists hour_from smallint, add column if not exists hour_to smallint, add column if not exists max_per_day smallint;
+
+create or replace function _ads_for(p_place text) returns jsonb language sql volatile set search_path to 'public' as $$
+  select coalesce(jsonb_agg(x), '[]') from (
+    select a.id, a.venue_id, a.body, v.name, v.category, v.photo_url, v.offer, v.address, a.max_per_day
+    from ads a join venues v on v.id = a.venue_id,
+      lateral (select extract(hour from now() at time zone 'Asia/Yerevan')::int h) t
+    where a.place = p_place and a.active and (a.starts_at is null or a.starts_at <= now()) and (a.ends_at is null or a.ends_at > now())
+      and (a.hour_from is null or a.hour_to is null or a.hour_from = a.hour_to or (a.hour_from < a.hour_to and t.h >= a.hour_from and t.h < a.hour_to) or (a.hour_from > a.hour_to and (t.h >= a.hour_from or t.h < a.hour_to)))
+      and v.status = 'active' and not v.paused
+    order by a.sort desc, random() limit 3) x $$;
+
+create or replace function owner_ads() returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+begin perform _must_owner();
+  return (select coalesce(jsonb_agg(x order by x.created_at desc), '[]') from (select a.id, a.venue_id, v.name, a.place, a.body, a.active, a.sort, a.starts_at, a.ends_at, a.hour_from, a.hour_to, a.max_per_day, a.clicks, a.created_at from ads a join venues v on v.id = a.venue_id order by a.created_at desc limit 100) x);
+end $$;
+
+create or replace function _ad_check(p_place text, p_body text, p_start date, p_end date, p_hf integer, p_ht integer, p_max integer, p_sort integer) returns void language plpgsql immutable as $$
+begin
+  if p_place not in ('home','gift') then raise exception 'bad place'; end if;
+  if (p_hf is null) <> (p_ht is null) then raise exception 'bad hours'; end if;
+  if p_hf is not null and (p_hf not between 0 and 23 or p_ht not between 0 and 24) then raise exception 'bad hours'; end if;
+  if p_max is not null and p_max not between 1 and 50 then raise exception 'bad limit'; end if;
+  if p_sort is not null and p_sort not between 0 and 9 then raise exception 'bad priority'; end if;
+  if p_start is not null and p_end is not null and p_end < p_start then raise exception 'bad dates'; end if;
+end $$;
+
+drop function if exists owner_ad_save(uuid, text, text, integer);
+create or replace function owner_ad_save(p_venue uuid, p_place text, p_body text, p_start date default null, p_end date default null, p_hour_from integer default null, p_hour_to integer default null, p_max_day integer default null, p_sort integer default 0) returns uuid language plpgsql security definer set search_path to 'public' as $$
+declare i uuid;
+begin perform _must_owner(); perform _ad_check(p_place, p_body, p_start, p_end, p_hour_from, p_hour_to, p_max_day, p_sort);
+  if not exists (select 1 from venues where id = p_venue and status = 'active') then raise exception 'no venue'; end if;
+  insert into ads(venue_id, place, body, starts_at, ends_at, hour_from, hour_to, max_per_day, sort)
+  values (p_venue, p_place, nullif(left(trim(coalesce(p_body,'')), 120), ''), (p_start::timestamp at time zone 'Asia/Yerevan'), ((p_end + 1)::timestamp at time zone 'Asia/Yerevan'), p_hour_from, p_hour_to, p_max_day, coalesce(p_sort, 0)) returning id into i;
+  return i;
+end $$;
+
+create or replace function owner_ad_update(p_id uuid, p_place text, p_body text, p_start date default null, p_end date default null, p_hour_from integer default null, p_hour_to integer default null, p_max_day integer default null, p_sort integer default 0) returns void language plpgsql security definer set search_path to 'public' as $$
+begin perform _must_owner(); perform _ad_check(p_place, p_body, p_start, p_end, p_hour_from, p_hour_to, p_max_day, p_sort);
+  update ads set place = p_place, body = nullif(left(trim(coalesce(p_body,'')), 120), ''), starts_at = (p_start::timestamp at time zone 'Asia/Yerevan'), ends_at = ((p_end + 1)::timestamp at time zone 'Asia/Yerevan'), hour_from = p_hour_from, hour_to = p_hour_to, max_per_day = p_max_day, sort = coalesce(p_sort, 0) where id = p_id;
+  if not found then raise exception 'no ad'; end if;
+end $$;
+
+insert into api_fns(name, lvl) values ('owner_ad_update','user') on conflict (name) do nothing;
+revoke execute on function _ad_check(text,text,date,date,integer,integer,integer,integer), owner_ad_save(uuid,text,text,date,date,integer,integer,integer,integer), owner_ad_update(uuid,text,text,date,date,integer,integer,integer,integer) from public;
+-- ===== v114: награда за приглашение при регистрации друга по промокоду (личный код клиента) =====
+-- маленькая сумма, потолок на одного приглашающего, баллы доступны после выдержки (защита от фиктивных регистраций)
+insert into settings(key, value) values ('referral_signup_points', 50), ('referral_signup_max', 10), ('referral_signup_hold_days', 7) on conflict (key) do nothing;
+
+create or replace function trg_referral_signup() returns trigger language plpgsql security definer set search_path to 'public' as $$
+declare pts numeric; mx numeric; hold numeric; valid numeric; cnt bigint;
+begin
+  select value::numeric into pts from settings where key = 'referral_signup_points';
+  select value::numeric into mx from settings where key = 'referral_signup_max';
+  select value::numeric into hold from settings where key = 'referral_signup_hold_days';
+  select value::numeric into valid from settings where key = 'points_valid_days';
+  if coalesce(pts, 0) <= 0 then return new; end if;
+  select count(*) into cnt from points_ledger where client_id = new.inviter_id and note = 'referral_signup';
+  if cnt >= coalesce(mx, 10) then return new; end if;
+  insert into points_ledger(client_id, purchase_id, kind, points, available_at, expires_at, note)
+    values (new.inviter_id, null, 'bonus', pts::bigint, now() + make_interval(days => coalesce(hold, 7)::int), now() + make_interval(days => (coalesce(valid, 365) + coalesce(hold, 7))::int), 'referral_signup');
+  perform notify(new.inviter_id, 'referral_signup', jsonb_build_object('points', pts::bigint));
+  return new;
+end $$;
+drop trigger if exists referral_signup on referrals;
+create trigger referral_signup after insert on referrals for each row execute function trg_referral_signup();
+
+create or replace function set_referral_signup(p_points bigint, p_max integer, p_hold_days integer) returns void language plpgsql security definer set search_path to 'public' as $$
+begin perform _must_owner();
+  if p_points < 0 or p_points > 1000 or p_max < 0 or p_max > 100 or p_hold_days < 0 or p_hold_days > 60 then raise exception 'bad values'; end if;
+  update settings set value = p_points where key = 'referral_signup_points';
+  update settings set value = p_max where key = 'referral_signup_max';
+  update settings set value = p_hold_days where key = 'referral_signup_hold_days';
+end $$;
+insert into api_fns(name, lvl) values ('set_referral_signup','user') on conflict (name) do nothing;
+revoke execute on function trg_referral_signup(), set_referral_signup(bigint,integer,integer) from public;
