@@ -2508,3 +2508,102 @@ begin
 end $$;
 insert into api_fns(name, lvl) values ('set_my_name','user'),('svc_tg_forgot','svc');
 revoke execute on all functions in schema public from public;
+-- ===== v112: контакты заведения для клиентов и рекламные места =====
+-- Телефон, часы работы и сайт заведения видны клиентам в карточке; реклама на главной и в подарках
+alter table venues add column if not exists phone text, add column if not exists hours text, add column if not exists link text;
+update venues v set phone = nullif(trim(q.phone), '') from venue_private q where q.venue_id = v.id and v.phone is null;
+
+create or replace function _clean_phone(p text) returns text language plpgsql immutable as $$
+declare s text := nullif(trim(coalesce(p,'')), '');
+begin
+  if s is null then return null; end if;
+  if s !~ '^[0-9+()\- ]{5,25}$' or length(regexp_replace(s, '[^0-9]', '', 'g')) < 6 then raise exception 'bad phone'; end if;
+  return s;
+end $$;
+create or replace function _clean_link(p text) returns text language plpgsql immutable as $$
+declare s text := nullif(trim(coalesce(p,'')), '');
+begin
+  if s is null then return null; end if;
+  if s !~* '^https?://[^\s<>"'']{3,}$' or length(s) > 200 then raise exception 'bad link'; end if;
+  return s;
+end $$;
+
+-- _card: к карточке добавлены телефон, часы и сайт
+create or replace function _card(v venues) returns jsonb language sql stable set search_path to 'public' as $$
+  select jsonb_build_object('id',v.id,'name',v.name,'category',v.category,'address',v.address,'offer',v.offer,'description',v.description,'photo_url',v.photo_url,'lat',v.lat,'lng',v.lng,'top',v.map_level = 3,'reviews',v.rating_n,'rating',case when v.rating_n > 0 then round(v.rating_sum::numeric / v.rating_n, 1) end,
+    'phone',v.phone,'hours',v.hours,'link',v.link,
+    'q', (select case when q.disc is not null then jsonb_build_object('disc',q.disc,'pts',q.pts,'mix',q.mix) end from _quote(v.id, 10000) q)) $$;
+
+-- регистрация: те же поля плюс часы и сайт; телефон виден клиентам
+drop function if exists register_venue(text, text, text, text, text, text, text, numeric, integer, text);
+create or replace function register_venue(p_name text, p_category text, p_address text, p_phone text, p_contact text, p_description text, p_tax_id text, p_pct numeric default null, p_return_days integer default null, p_offer text default null, p_hours text default null, p_link text default null) returns venues language plpgsql security definer set search_path to 'public' as $$
+declare v venues; ph text := _clean_phone(p_phone); lk text := _clean_link(p_link);
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  if p_pct is not null and (p_pct < 0 or p_pct > 50) then raise exception 'bad percent'; end if;
+  if p_return_days is not null and (p_return_days < 1 or p_return_days > 60) then raise exception 'bad days'; end if;
+  insert into venues(name, category, address, description, owner_id, status, proposed_pct, proposed_return_days, offer, phone, hours, link)
+  values (p_name, p_category, p_address, left(p_description, 600), auth.uid(), 'pending', p_pct, p_return_days, left(p_offer,200), ph, nullif(left(trim(coalesce(p_hours,'')), 120), ''), lk)
+  returning * into v;
+  insert into venue_private(venue_id, tax_id, phone, contact_name) values (v.id, p_tax_id, ph, p_contact);
+  insert into venue_staff(venue_id, user_id, role) values (v.id, auth.uid(), 'manager');
+  update profiles set role = 'venue_staff' where id = auth.uid() and role = 'client';
+  insert into audit_log(actor, action, details) values (auth.uid(), 'venue_registered', jsonb_build_object('venue', v.id));
+  return v;
+end $$;
+
+-- заведение само меняет телефон, часы и сайт
+create or replace function set_venue_contacts(p_venue uuid, p_phone text, p_hours text, p_link text) returns void language plpgsql security definer set search_path to 'public' as $$
+declare ph text := _clean_phone(p_phone); lk text := _clean_link(p_link);
+begin
+  if not is_manager_of(p_venue) and not is_owner() then raise exception 'not allowed'; end if;
+  update venues set phone = ph, hours = nullif(left(trim(coalesce(p_hours,'')), 120), ''), link = lk where id = p_venue;
+  if not found then raise exception 'no venue'; end if;
+  update venue_private set phone = coalesce(ph, phone) where venue_id = p_venue;
+end $$;
+
+-- реклама: место на главной экране клиента ('home') и в подарках ('gift'); показывает и выключает владелец сети
+create table if not exists ads(
+  id uuid primary key default gen_random_uuid(),
+  venue_id uuid not null references venues(id) on delete cascade,
+  place text not null check (place in ('home','gift')),
+  body text,
+  active boolean not null default true,
+  sort integer not null default 0,
+  ends_at timestamptz,
+  clicks bigint not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists ads_place on ads(place) where active;
+
+create or replace function _ads_for(p_place text) returns jsonb language sql volatile set search_path to 'public' as $$
+  select coalesce(jsonb_agg(x), '[]') from (
+    select a.id, a.venue_id, a.body, v.name, v.category, v.photo_url, v.offer, v.address
+    from ads a join venues v on v.id = a.venue_id
+    where a.place = p_place and a.active and (a.ends_at is null or a.ends_at > now()) and v.status = 'active' and not v.paused
+    order by a.sort desc, random() limit 3) x $$;
+create or replace function ads_list() returns jsonb language sql volatile security definer set search_path to 'public' as $$
+  select jsonb_build_object('home', _ads_for('home'), 'gift', _ads_for('gift')) $$;
+create or replace function ad_click(p_id uuid) returns void language sql security definer set search_path to 'public' as $$
+  update ads set clicks = clicks + 1 where id = p_id and active $$;
+
+create or replace function owner_ads() returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+begin perform _must_owner();
+  return (select coalesce(jsonb_agg(x order by x.created_at desc), '[]') from (select a.id, a.venue_id, v.name, a.place, a.body, a.active, a.sort, a.ends_at, a.clicks, a.created_at from ads a join venues v on v.id = a.venue_id order by a.created_at desc limit 100) x);
+end $$;
+create or replace function owner_ad_save(p_venue uuid, p_place text, p_body text, p_days integer default null) returns uuid language plpgsql security definer set search_path to 'public' as $$
+declare i uuid;
+begin perform _must_owner();
+  if p_place not in ('home','gift') then raise exception 'bad place'; end if;
+  if p_days is not null and (p_days < 1 or p_days > 365) then raise exception 'bad days'; end if;
+  if not exists (select 1 from venues where id = p_venue and status = 'active') then raise exception 'no venue'; end if;
+  insert into ads(venue_id, place, body, ends_at) values (p_venue, p_place, nullif(left(trim(coalesce(p_body,'')), 120), ''), case when p_days is not null then now() + make_interval(days => p_days) end) returning id into i;
+  return i;
+end $$;
+create or replace function owner_ad_set(p_id uuid, p_active boolean) returns void language plpgsql security definer set search_path to 'public' as $$
+begin perform _must_owner(); update ads set active = coalesce(p_active, false) where id = p_id; if not found then raise exception 'no ad'; end if; end $$;
+create or replace function owner_ad_delete(p_id uuid) returns void language plpgsql security definer set search_path to 'public' as $$
+begin perform _must_owner(); delete from ads where id = p_id; end $$;
+
+insert into api_fns(name, lvl) values ('ads_list','user'),('ad_click','user'),('set_venue_contacts','user'),('owner_ads','user'),('owner_ad_save','user'),('owner_ad_set','user'),('owner_ad_delete','user') on conflict (name) do nothing;
+revoke execute on function _clean_phone(text), _clean_link(text), _ads_for(text), ads_list(), ad_click(uuid), set_venue_contacts(uuid,text,text,text), owner_ads(), owner_ad_save(uuid,text,text,integer), owner_ad_set(uuid,boolean), owner_ad_delete(uuid), register_venue(text,text,text,text,text,text,text,numeric,integer,text,text,text) from public;
