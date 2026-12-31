@@ -43,7 +43,7 @@ function toast(msg, bad) {
 }
 function errText(e) {
   var m = (e && e.message) || String(e);
-  var map = { 'already pending': t('claim_err_already'), 'already decided': t('ask_gone'), 'claim expired': t('ask_gone'), 'bad amount': t('claim_err_amount'), 'phone not confirmed': t('ph_need'), 'phone taken': t('exists'), 'phone confirmed': t('ph_ok'), 'bad phone': t('bad_phone'), 'not enough available points': t('not_enough'), 'nothing to invoice': t('no_debt'), 'no percent rule': t('vp_need'), 'gift code not found': t('gift_code_bad'), 'gift already used': t('gift_used'), 'gift unavailable': t('out_of_stock'), 'return period is over': t('refund_late'),
+  var map = { 'already pending': t('claim_err_already'), 'already decided': t('ask_gone'), 'claim expired': t('ask_gone'), 'bad amount': t('claim_err_amount'), 'phone taken': t('exists'), 'phone confirmed': t('ph_ok'), 'bad phone': t('bad_phone'), 'not enough available points': t('not_enough'), 'nothing to invoice': t('no_debt'), 'no percent rule': t('vp_need'), 'gift code not found': t('gift_code_bad'), 'gift already used': t('gift_used'), 'gift unavailable': t('out_of_stock'), 'return period is over': t('refund_late'),
     'client not found': t('client_not_found'), 'venue not active': t('pending_venue'), 'venue paused': t('venue_paused_msg'), 'purchase refunded': t('error') };
   return map[m] || (m === 'net' ? t('no_net') : /[А-Яа-яԱ-ֆ]/.test(m) ? m : t('failed'));
 }
@@ -166,9 +166,8 @@ function famCard() {
 // ---------- свой номер всегда на виду ----------
 function fmtPhone(p) { var d = digits(p); return /^374\d{8}$/.test(d) ? '+374 ' + d.slice(3, 5) + ' ' + d.slice(5, 8) + ' ' + d.slice(8) : (p || ''); }
 function phoneCard() {
-  var p = S.profile, h = '<div class="card"' + (p.phone_ok ? '' : ' style="border:2px solid var(--sun)"') + '><div class="mute">' + t('ph_mine') + '</div><div style="font-size:24px;font-weight:900">📞 ' + esc(fmtPhone(p.phone)) + '</div>';
-  if (p.phone_ok) return h + '<span class="pill ok">✓ ' + t('ph_ok') + '</span></div>';
-  return h + '<p>' + t('ph_check') + '</p><button class="btn sm mint" onclick="confirmPhone()">✅ ' + t('ph_yes') + '</button> <button class="btn sm alt" onclick="fixPhone()">✏️ ' + t('ph_fix') + '</button></div>';
+  var p = S.profile;
+  return '<div class="card"><div class="mute">' + t('ph_mine') + '</div><div style="font-size:24px;font-weight:900">📞 ' + esc(fmtPhone(p.phone)) + '</div>' + (p.phone_ok ? '' : '<p class="mute">' + t('ph_check') + ' <a href="#" onclick="fixPhone();return false" style="color:var(--violet);font-weight:800">' + t('ph_fix') + '</a></p>') + '</div>';
 }
 function fixPhone() { modal('<h3>' + t('ph_fix') + '</h3><label>' + t('phone') + '</label><input id="nph" type="tel" inputmode="tel" value="' + esc(S.profile.phone || '') + '"><button class="btn" onclick="savePhone()">' + t('save') + '</button><button class="btn alt" onclick="closeModal()">' + t('cancel') + '</button>'); }
 async function savePhone() {
@@ -272,7 +271,7 @@ function go(tab) {
   render();
 }
 function header(extra) {
-  return topbar() + '<div class="top"><div' + (S.profile && S.profile.role === 'client' && !S.myVenues.length ? ' onclick="go(\'prof\')" style="cursor:pointer"' : '') + '><b>' + esc((S.profile && S.profile.display_name) || '') + '</b><div class="mute">' + esc(S.profile ? fmtPhone(S.profile.phone) : '') + (S.profile && S.profile.phone_ok ? ' ✓' : '') + '</div></div>' +
+  return topbar() + '<div class="top"><div' + (S.profile && S.profile.role === 'client' && !S.myVenues.length ? ' onclick="go(\'prof\')" style="cursor:pointer"' : '') + '><b>' + esc((S.profile && S.profile.display_name) || '') + '</b><div class="mute">' + esc(S.profile ? fmtPhone(S.profile.phone) : '')  + '</div></div>' +
     (S.profile && S.profile.role === 'client' ? '<button class="btn sm alt" onclick="go(\'prof\')">👤 ' + t('profile') + '</button>' : '<button class="btn sm alt" onclick="logout()">' + t('logout') + '</button>') + '</div>' + (extra || '');
 }
 
@@ -485,7 +484,6 @@ function showVideo(id) {
 }
 function goodVideo(u) { return u === '' || /^https:\/\/[^\s"'<>]+$/.test(u); }
 function askGift(id) {
-  if (!S.profile.phone_ok) return modal('<h3>' + t('ph_need') + '</h3><p>' + t('ph_need_h') + '</p><p style="font-size:22px;font-weight:900">📞 ' + esc(fmtPhone(S.profile.phone)) + '</p><button class="btn" onclick="confirmPhone()">✅ ' + t('ph_conf') + '</button><button class="btn alt" onclick="closeModal();fixPhone()">' + t('ph_fix') + '</button><button class="btn alt" onclick="closeModal()">' + t('close') + '</button>');
   var g = giftBy(id) || {};
   modal('<h3>' + esc(g.title || '') + '</h3><p>' + t('spend_q', { n: fmt(g.price_points) }) + '</p>' + (g.venue_id ? '<p class="mute">' + t('venue_gift_note', { v: esc(g.venues ? g.venues.name : '') }) + '</p>' :
     '<label>' + t('address') + '</label><textarea id="f_addr" rows="3" placeholder="' + t('address_hint') + '">' + esc((S.profile && S.profile.address) || '') + '</textarea><p class="mute">' + t('gift_delivery_note') + '</p>') +
@@ -903,12 +901,11 @@ function ownerMoney() {
 function ownerClients() {
   var h = header() + backBtn() + '<h2>👥 ' + t('ol_title') + '</h2>' + searchBox('ol');
   li('ol').items.forEach(function (c) {
-    h += '<div class="card"><h3>' + esc(c.name || '') + '</h3><p class="mute">' + esc(fmtPhone(c.phone)) + ' ' + (c.ok ? '<span class="pill ok">✓ ' + t('ph_ok') + '</span>' : '<span class="pill warn">' + t('ph_no') + '</span>') + '</p>' + rowKV(t('ol_total'), fmt(c.total)) + rowKV(t('ol_ready'), fmt(c.ready), 'var(--ok)') + rowKV(t('ol_drams'), fmt(c.drams) + ' ֏', 'var(--violet)') + rowKV(t('ol_gifts'), fmt(c.gifts_n) + ' · ' + fmt(c.gifts_points)) + rowKV(t('d_n'), fmt(c.n) + ' · ' + fmt(c.spent) + ' ֏') + (c.ok ? '' : '<button class="btn sm mint" onclick="okPhone(\'' + c.id + '\')">' + t('ol_ok') + '</button> ') + '<button class="btn sm alt" onclick="ownerLink(\'' + c.id + '\')">🔑 ' + t('ol_link') + '</button></div>';
+    h += '<div class="card"><h3>' + esc(c.name || '') + '</h3><p class="mute">' + esc(fmtPhone(c.phone)) + '</p>' + rowKV(t('ol_total'), fmt(c.total)) + rowKV(t('ol_ready'), fmt(c.ready), 'var(--ok)') + rowKV(t('ol_drams'), fmt(c.drams) + ' ֏', 'var(--violet)') + rowKV(t('ol_gifts'), fmt(c.gifts_n) + ' · ' + fmt(c.gifts_points)) + rowKV(t('d_n'), fmt(c.n) + ' · ' + fmt(c.spent) + ' ֏') + '<button class="btn sm alt" onclick="ownerLink(\'' + c.id + '\')">🔑 ' + t('ol_link') + '</button></div>';
   });
   if (!li('ol').items.length) h += '<div class="card"><p class="mute">' + t('no_data') + '</p></div>';
   return h + moreBtn('ol') + tabsBar(ownerTabs);
 }
-async function okPhone(id) { var r = await sb.rpc('owner_confirm_phone', { p_client: id }); if (r.error) return toast(errText(r.error), true); byId(li('ol').items, id).ok = true; toast(t('saved')); render(); }
 function ownerMain() {
   var a = S.data.dash || {}, st = S.data.set || {}, h = header() + '<h2>' + t('o_main') + '</h2>' + periodSeg();
   var todo = [[a.pending, 'td_pending', 'o_venues'], [a.checks, 'td_checks', 'o_check'], [a.orders, 'td_orders', 'o_orders']].filter(function (x) { return x[0] > 0; });
@@ -1111,7 +1108,7 @@ async function saveMyPass() {
   document.getElementById('cp_pass').value = ''; toast(t('pw_saved'));
 }
 function askLogout() { modal('<h3>' + t('lo_q') + '</h3><p>' + t('lo_h') + '</p><button class="btn alt" onclick="closeModal();logout()">' + t('logout') + '</button><button class="btn" onclick="closeModal()">' + t('lo_stay') + '</button>'); }
-function tgCard() { var p = S.profile || {}; return p.tg ? '<div class="card"><p class="mute">✈️ ' + t('tg_linked') + '</p></div>' : ''; }
+function tgCard() { var p = S.profile || {}; return p.tg ? '<div class="card"><p class="mute">✈️ ' + t('tg_linked') + '</p></div>' : '<div class="card"><h3>✈️ ' + t('tg_opt') + '</h3><p class="mute">' + t('tg_opt_h') + '</p><button class="btn sm alt" onclick="confirmPhone()">' + t('tg_open_bot') + '</button></div>'; }
 function profScreen() {
   var p = S.profile;
   return header() + '<h2>' + t('profile') + '</h2>' + phoneCard() + '<div class="card"><label>' + t('address') + '</label><textarea id="p_addr" rows="3" maxlength="300" placeholder="' + t('address_hint') + '">' + esc(p.address || '') + '</textarea>' +
