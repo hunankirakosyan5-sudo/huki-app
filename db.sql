@@ -2436,3 +2436,8 @@ begin
 end $$;
 insert into api_fns(name, lvl) values ('set_my_password','user'),('set_venue_place','user');
 revoke execute on function _pass_bad(text,text,text), auth_register(text,text,text,text,text,text,text), auth_password(text,text), set_my_password(text), set_venue_place(uuid,text,double precision,double precision) from public;
+
+-- ===== v110: подтверждение номера не обязательно (Telegram только для восстановления пароля) =====
+do $do$ declare f text := pg_get_functiondef('order_gift'::regproc); a text := $a$  if not (select phone_ok from profiles where id = auth.uid()) then raise exception 'phone not confirmed'; end if;$a$;
+begin if position(a in f) = 0 then raise exception 'order_gift'; end if; execute replace(f, a, ''); end $do$;
+delete from api_fns where name = 'owner_confirm_phone';
