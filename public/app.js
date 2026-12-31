@@ -513,7 +513,7 @@ function nearMe() {
   navigator.geolocation.getCurrentPosition(function (p) { S.myPos = { lat: p.coords.latitude, lng: p.coords.longitude }; li('shops').items = []; loadList('shops').then(render); }, function () { toast(t('map_geo_fail'), true); }, { enableHighAccuracy: true, timeout: 10000 });
 }
 function drawSetMap() {
-  var el = document.getElementById('setmap'), v = curVenue(); if (!el || !window.L || !v) return;
+  var el = document.getElementById('setmap'), v = S.tab === 'reg' ? {} : curVenue(); if (!el || !window.L || !v) return;
   if (setMap) { setMap.remove(); setMap = null; }
   var has = v.lat != null && v.lng != null; setPin = has ? { lat: v.lat, lng: v.lng } : null;
   setMap = L.map(el).setView(has ? [v.lat, v.lng] : [40.18, 44.51], has ? 16 : 12);
@@ -590,6 +590,7 @@ function catName(c) { var i = I18N.hy.cats.indexOf(c); if (i < 0) i = I18N.ru.ca
 function regForm() {
   var h = header() + '<h2>' + t('reg_venue') + '</h2><div class="card"><label>' + t('v_name') + '</label><input id="v_name"><label>' + t('v_cat') + '</label><select id="v_cat">' +
     catOptions() + '</select><label>' + t('v_addr') + '</label><input id="v_addr">' +
+    '<h3>📍 ' + t('biz_map') + '</h3><p class="mute">' + t('biz_map_hint') + '</p><div id="setmap" class="map"></div><button class="btn sm alt" onclick="hereVenue()">📍 ' + t('biz_here') + '</button>' +
     '<label>' + t('v_phone') + '</label><input id="v_phone" type="tel">' +
     '<details class="more"><summary>' + t('more_optional') + '</summary>' +
     '<label>' + t('v_contact') + '</label><input id="v_contact"><label>' + t('v_desc') + '</label><textarea id="v_desc" rows="2"></textarea>' +
@@ -600,9 +601,11 @@ function regForm() {
   return h;
 }
 async function registerVenue() {
-  var n = val('v_name'); if (!n) return toast(t('v_name'), true);
+  var n = val('v_name'), pin = setPin; if (!n) return toast(t('v_name'), true);
+  if (window.L && !pin) { var mp = document.getElementById('setmap'); if (mp) mp.scrollIntoView({ block: 'center' }); return toast(t('reg_need_map'), true); }
   var r = await sb.rpc('register_venue', { p_name: n, p_category: val('v_cat'), p_address: val('v_addr'), p_phone: val('v_phone'), p_contact: val('v_contact'), p_description: val('v_desc'), p_tax_id: val('v_tax'), p_pct: val('v_pct') === '' ? null : parseFloat(val('v_pct')), p_return_days: val('v_days') === '' ? null : parseInt(val('v_days'), 10), p_offer: val('v_offer') || null });
   if (r.error) return toast(errText(r.error), true);
+  if (pin && r.data && r.data.id) { var l = await sb.rpc('set_venue_location', { p_venue: r.data.id, p_lat: pin.lat, p_lng: pin.lng }); if (l.error) toast(errText(l.error), true); }
   toast(t('registered')); await loadProfile(); S.tab = 'cash'; render();
 }
 function venueHeader() {
@@ -820,6 +823,7 @@ function ownerVenues() {
   li('ov').items.forEach(function (v) {
     var db = v, un = 0, invd = 0; (v.invoices || []).forEach(function (i) { invd += i.amount; }); un = v.unpaid + invd;
     h += '<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + t('st_' + v.status) + '</span><div class="mute">' + esc(catName(v.category)) + ' · ' + esc(v.address || '') + '<br>' + esc(v.contact_name || '') + ' ' + esc(v.phone || '') + '</div>' +
+      (v.lat != null && v.lng != null ? '<p><a href="https://www.google.com/maps/search/?api=1&query=' + v.lat + ',' + v.lng + '" target="_blank" rel="noopener" style="color:var(--violet);font-weight:800">📍 ' + t('ov_map') + '</a></p>' : '<p><span class="pill warn">📍 ' + t('ov_nomap') + '</span></p>') +
       (v.proposed_pct != null || v.proposed_return_days != null ? '<div class="row"><span>' + t('proposed') + ': <b>' + (v.proposed_pct != null ? v.proposed_pct + '%' : '—') + '</b>, ' + t('return_days') + ': <b>' + (v.proposed_return_days || '—') + '</b></span><button class="btn sm mint" onclick="applyTerms(\'' + v.id + '\')">' + t('apply_terms') + '</button></div>' : '') + (v.offer ? '<div class="mute">' + esc(v.offer) + '</div>' : '') +
       pctBox(v) +
       '<div class="row"><span>' + t('unpaid_sum') + '</span><b>' + fmt(un) + ' ֏</b></div>' +
@@ -997,6 +1001,7 @@ async function render() {
   app.innerHTML = html;
   if (role === 'client' && S.claimVenue && !document.getElementById('modal')) claimModal();
   if (tab === 'set') { drawSticker(); drawSetMap(); }
+  if (tab === 'reg') drawSetMap();
   if ((tab === 'shops' && role === 'client') || (role === 'owner' && tab === 'o_venues')) drawShopMap();
   if (tab === 'qr' && role === 'client') drawQR();
   if (S.scan && document.getElementById('cam') && !document.getElementById('cam').srcObject) { document.getElementById('cam').srcObject = S.scan.stream; document.getElementById('cam').play(); }
