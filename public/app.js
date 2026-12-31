@@ -630,7 +630,7 @@ function cashScreen() {
   if (gf) h += '<div class="card pop" style="border:2px solid var(--mint)"><h3>🎁 ' + esc(gf.title) + '</h3><div class="mute">' + esc(gf.name || '') + '</div>' + (gf.status === 'ready' ? '<button class="btn mint" onclick="redeemGift()">' + t('give_gift') + '</button>' : '<p style="color:var(--bad)"><b>' + t('gift_used') + '</b></p>') + '</div>';
   if (c && c.id) h += '<div class="card pop"><b>' + esc(c.name || '') + '</b><div class="mute">' + (curVenue().mix_discount_share != null ? modeText(curVenue()) : t('client_chose') + ': ' + (c.choice === 'discount' ? t('opt_discount') : t('opt_points'))) + '</div>' +
     '<label>' + t('amount') + '</label><input id="c_amt" type="number" inputmode="numeric" placeholder="20000"><button class="btn" onclick="doPurchase()">' + t('process') + '</button></div>';
-  if (lp) h += '<div class="card pop" style="border:2px solid var(--mint)"><b style="color:var(--ok)">' + t('done') + '</b><div class="mute">' + t('to_pay') + '</div><div class="big">' + fmt(lp.to_pay) + ' ֏</div><p class="mute">' + t('notified') + '</p></div>';
+  if (lp) h += '<div class="card pop" style="border:2px solid var(--mint)"><b style="color:var(--ok)">' + t('done') + '</b><div class="mute">' + t('to_pay') + '</div><div class="big">' + fmt(lp.to_pay) + ' ֏</div><p class="mute">' + t('notified') + '</p>' + (v.myRole === 'manager' ? markSeg(lp) : '') + '</div>';
   return h + tabsBar(vTabs());
 }
 async function findClient(codeIn) {
@@ -690,18 +690,22 @@ async function moreVp() {
 }
 function canRefund(p) { var v = curVenue(); return p.status === 'confirmed' && Date.now() < new Date(p.created_at).getTime() + v.return_days * 86400000; }
 function venuePurchases() {
-  var v = curVenue(), h = venueHeader() + '<h2>' + t('purchases') + '</h2><div class="card scroll">';
+  var v = curVenue(), h = venueHeader() + '<h2>' + t('purchases') + '</h2>' + (v.myRole === 'manager' ? '<p class="mute">' + t('mk_hint') + '</p>' : '') + '<div class="card scroll">';
   if (!(S.data.vp || []).length) h += '<p class="mute">' + t('no_purchases') + '</p>';
   (S.data.vp || []).forEach(function (p) {
     h += '<div class="row"><div><b>' + fmt(p.amount) + ' ֏</b> ' + (p.status !== 'confirmed' ? '<span class="pill warn">' + t('ps_' + p.status) + '</span>' : '') +
       '<div class="mute">' + dt(p.created_at) + (p.paid_at ? ' · ' + t('paid') : '') + '</div></div><div style="text-align:right">' +
       (canRefund(p) ? '<button class="btn sm alt" onclick="reqRefund(\'' + p.id + '\')">' + t('refund') + '</button>' : '') +
-      (v.myRole === 'manager' ? '<button class="btn sm alt" onclick="toggleMark(\'' + p.id + '\',\'' + (p.mark === 'green' ? 'red' : 'green') + '\')">' + (p.mark === 'green' ? '🟢' : '🔴') + '</button>' : '') + '</div></div>';
+      (v.myRole === 'manager' ? '<button class="btn sm alt" onclick="toggleMark(\'' + p.id + '\',\'' + (p.mark === 'green' ? 'red' : 'green') + '\')">' + (p.mark === 'green' ? '🟢 ' + t('mk_green') : '🔴 ' + t('mk_red')) + '</button>' : '') + '</div></div>';
   });
   return h + '</div>' + (S.data.vpMore ? '<button class="btn alt" onclick="this.disabled=true;moreVp()">' + t('show_more') + '</button>' : '') + tabsBar(vTabs());
 }
 async function reqRefund(id) { var r = await sb.rpc('request_refund', { p_purchase: id }); if (r.error) return toast(errText(r.error), true); toast(t('refund_sent')); await loadVenue(); render(); }
-async function toggleMark(id, m) { var r = await sb.rpc('set_mark', { p_purchase: id, p_mark: m }); if (r.error) return toast(errText(r.error), true); var p = byId(S.data.vp, id); if (p) p.mark = m; loadStats(); var y = window.scrollY; await render(); window.scrollTo(0, y); }
+// отметка заведения: красный акт показывает все покупки, зелёный только отмеченные зелёным
+function markSeg(p) {
+  return '<label>' + t('mk_title') + '</label><div class="seg">' + [['green', '🟢'], ['red', '🔴']].map(function (x) { return '<button class="' + ((p.mark === 'green' ? 'green' : 'red') === x[0] ? 'on' : '') + '" onclick="toggleMark(\'' + p.id + '\',\'' + x[0] + '\')">' + x[1] + ' ' + t('mk_' + x[0]) + '</button>'; }).join('') + '</div><p class="mute">' + t('mk_hint') + '</p>';
+}
+async function toggleMark(id, m) { var r = await sb.rpc('set_mark', { p_purchase: id, p_mark: m }); if (r.error) return toast(errText(r.error), true); var p = byId(S.data.vp, id); if (p) p.mark = m; if (S.lastPurchase && S.lastPurchase.id === id) S.lastPurchase.mark = m; loadStats(); var y = window.scrollY; await render(); window.scrollTo(0, y); }
 async function loadStats() { var r = await sb.rpc('venue_stats', { p_venue: curVenue().id, p_days: S.repDays === undefined ? 30 : S.repDays }); S.data.stats = r.data || {}; }
 async function setRep(n) { S.repDays = n; if (S.profile.role === 'owner') await loadDash(); else await loadStats(); render(); }
 function periodSeg() { var c = S.repDays === undefined ? 30 : S.repDays; return '<div class="seg">' + [[14, 'p14'], [30, 'p30'], [0, 'pall']].map(function (x) { return '<button class="' + (c === x[0] ? 'on' : '') + '" onclick="setRep(' + x[0] + ')">' + t(x[1]) + '</button>'; }).join('') + '</div>'; }
@@ -798,12 +802,18 @@ async function settleCredits(id) { var r = await sb.rpc('settle_credits', { p_ve
 function venueRule(v) { return v.rule && v.rule.id ? v.rule : null; }
 function venueMode(v) { var m = v.mix_discount_share; return m == null ? 'pick' : m === 100 ? 'disc' : m === 0 ? 'pts' : 'mix'; }
 function modeText(v) { return t('md_' + venueMode(v)); }
+// предложение заведения показываем, только если оно отличается от действующих условий
+function termsDiffer(v) {
+  var r = venueRule(v), own = r && r.level === 'venue';
+  return (v.proposed_pct != null && !(own && Number(r.total_pct) === Number(v.proposed_pct))) || (v.proposed_return_days != null && v.proposed_return_days !== v.return_days);
+}
 function pctBox(v) {
   var r = venueRule(v), own = r && r.level === 'venue', m = venueMode(v);
   return '<div class="offer"><label>' + t('vp_label') + '</label><input id="vp_' + v.id + '" type="number" inputmode="decimal" step="0.1" min="0.1" max="50" value="' + (own ? r.total_pct : '') + '" placeholder="' + (r ? r.total_pct + '%' : t('vp_ph')) + '">' +
     '<p class="mute">' + (own ? t('vp_ok') : r ? t('vp_common', { n: r.total_pct }) : t('vp_none')) + '</p>' +
     '<label>' + t('md_label') + '</label><select id="md_' + v.id + '" onchange="document.getElementById(\'mxb_' + v.id + '\').style.display=this.value===\'mix\'?\'block\':\'none\'">' + ['pick', 'mix', 'disc', 'pts'].map(function (x) { return '<option value="' + x + '"' + (x === m ? ' selected' : '') + '>' + t('md_' + x) + '</option>'; }).join('') + '</select>' +
     '<div id="mxb_' + v.id + '" style="display:' + (m === 'mix' ? 'block' : 'none') + '"><label>' + t('md_share') + '</label><input id="mx_' + v.id + '" type="number" inputmode="numeric" min="1" max="99" value="' + (m === 'mix' ? v.mix_discount_share : 50) + '"></div>' +
+    '<label>' + t('return_days') + '</label><input id="rd_' + v.id + '" type="number" inputmode="numeric" min="1" max="60" value="' + (v.return_days || 14) + '"><p class="mute">' + t('return_hint') + '</p>' +
     '<button class="btn" onclick="saveTerms(\'' + v.id + '\')">' + t('md_save') + '</button></div>';
 }
 async function saveTerms(id) {
@@ -812,9 +822,11 @@ async function saveTerms(id) {
   if (raw === '' && !r0) return toast(t('vp_need'), true);
   if (raw !== '' && !(n > 0 && n <= 50)) return toast(t('vp_bad'), true);
   if (m === 'mix' && !(Number.isInteger(x) && x >= 1 && x <= 99)) return toast(t('mix_bad'), true);
+  var dn = Number(val('rd_' + id)); if (!(Number.isInteger(dn) && dn >= 1 && dn <= 60)) return toast(t('rd_bad'), true);
   var r;
   if (raw !== '' && !(r0 && r0.level === 'venue' && Number(r0.total_pct) === n)) { r = await sb.rpc('set_venue_percent', { p_venue: id, p_pct: n }); if (r.error) return toast(errText(r.error), true); }
   r = await sb.rpc('set_venue_mix', { p_venue: id, p_share: m === 'pick' ? null : m === 'disc' ? 100 : m === 'pts' ? 0 : x }); if (r.error) return toast(errText(r.error), true);
+  if (dn !== v.return_days) { r = await sb.rpc('set_return_days', { p_venue: id, p_days: dn }); if (r.error) return toast(errText(r.error), true); }
   toast(t('saved')); await loadOwner(); render();
 }
 function ownerVenues() {
@@ -824,7 +836,7 @@ function ownerVenues() {
     var db = v, un = 0, invd = 0; (v.invoices || []).forEach(function (i) { invd += i.amount; }); un = v.unpaid + invd;
     h += '<div class="card"><b>' + esc(v.name) + '</b> <span class="pill ' + (v.status === 'active' ? 'ok' : 'warn') + '">' + t('st_' + v.status) + '</span><div class="mute">' + esc(catName(v.category)) + ' · ' + esc(v.address || '') + '<br>' + esc(v.contact_name || '') + ' ' + esc(v.phone || '') + '</div>' +
       (v.lat != null && v.lng != null ? '<p><a href="https://www.google.com/maps/search/?api=1&query=' + v.lat + ',' + v.lng + '" target="_blank" rel="noopener" style="color:var(--violet);font-weight:800">📍 ' + t('ov_map') + '</a></p>' : '<p><span class="pill warn">📍 ' + t('ov_nomap') + '</span></p>') +
-      (v.proposed_pct != null || v.proposed_return_days != null ? '<div class="row"><span>' + t('proposed') + ': <b>' + (v.proposed_pct != null ? v.proposed_pct + '%' : '—') + '</b>, ' + t('return_days') + ': <b>' + (v.proposed_return_days || '—') + '</b></span><button class="btn sm mint" onclick="applyTerms(\'' + v.id + '\')">' + t('apply_terms') + '</button></div>' : '') + (v.offer ? '<div class="mute">' + esc(v.offer) + '</div>' : '') +
+      (termsDiffer(v) ? '<div class="row"><span>' + t('proposed') + ': <b>' + (v.proposed_pct != null ? v.proposed_pct + '%' : '—') + '</b>, ' + t('return_days') + ': <b>' + (v.proposed_return_days || '—') + '</b></span><button class="btn sm mint" onclick="applyTerms(\'' + v.id + '\')">' + t('apply_terms') + '</button></div>' : '') + (v.offer ? '<div class="mute">' + esc(v.offer) + '</div>' : '') +
       pctBox(v) +
       '<div class="row"><span>' + t('unpaid_sum') + '</span><b>' + fmt(un) + ' ֏</b></div>' +
       (v.status !== 'active' ? '<button class="btn sm" onclick="setVenue(\'' + v.id + '\',\'active\')">' + t('approve') + '</button>' : '<button class="btn sm alt" onclick="setVenue(\'' + v.id + '\',\'hidden\')">' + t('hide') + '</button>') +
